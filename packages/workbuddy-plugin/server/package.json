@@ -1,0 +1,48 @@
+{
+  "name": "agentmesh",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "One shared hub for skills, MCP servers, memory and plugins across every AI coding agent on your machine.",
+  "keywords": [
+    "agent",
+    "skills",
+    "mcp",
+    "memory",
+    "plugins",
+    "codex",
+    "workbuddy",
+    "claude-code",
+    "deepseek-harness",
+    "cross-agent"
+  ],
+  "homepage": "https://github.com/Nowyousee1/agentmesh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Nowyousee1/agentmesh.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Nowyousee1/agentmesh/issues"
+  },
+  "author": "Nowyousee1",
+  "license": "MIT",
+  "bin": {
+    "agentmesh": "./bin/agentmesh.mjs"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "mcp/",
+    "packages/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test tests/agentmesh.test.mjs",
+    "build:plugin": "node scripts/build-workbuddy-plugin.mjs",
+    "sync": "node bin/agentmesh.mjs sync",
+    "status": "node bin/agentmesh.mjs status"
+  }
+}

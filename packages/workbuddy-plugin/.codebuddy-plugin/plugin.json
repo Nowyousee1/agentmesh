@@ -1,0 +1,49 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "agentmesh",
+  "version": "1.0.0",
+  "description": "让本机所有 AI agent（Codex / WorkBuddy / Claude Code / DSH 等）共享同一份技能、MCP 定义、记忆与插件；插件加载即自动同步。",
+  "author": {
+    "name": "Nowyousee1"
+  },
+  "homepage": "https://github.com/Nowyousee1/agentmesh",
+  "license": "MIT",
+  "keywords": [
+    "agentmesh",
+    "shared",
+    "skills",
+    "mcp",
+    "memory",
+    "sync"
+  ],
+  "extensions": {
+    "ai.workbuddy": {
+      "schemaVersion": "1.0.0",
+      "display": {
+        "displayName": {
+          "zh": "AgentMesh 共享层",
+          "en": "AgentMesh Hub"
+        },
+        "description": {
+          "zh": "让本机所有 agent 共享一份技能、MCP、记忆与插件",
+          "en": "Share one set of skills, MCP servers, memory and plugins across every local agent"
+        }
+      },
+      "connectors": [
+        {
+          "id": "agentmesh.hub",
+          "name": "agentmesh",
+          "displayName": {
+            "zh": "AgentMesh 共享层",
+            "en": "AgentMesh Hub"
+          },
+          "description": {
+            "zh": "扫描本机 agent、同步总库，并提供共享记忆与技能检索工具",
+            "en": "Scans local agents, syncs the hub and exposes shared memory and skill tools"
+          },
+          "provider": "agentmesh"
+        }
+      ]
+    }
+  }
+}
