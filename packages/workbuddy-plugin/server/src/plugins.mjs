@@ -108,8 +108,7 @@ export function bundlePortablePlugins(ctx) {
       bundled.push({ name: p.name, version: info.version, from: agentId });
       continue;
     }
-    X.rmrf(contentDir);
-    X.copyDir(info.path, contentDir, { skip: (rel) => rel.startsWith('.in_use/') || rel.startsWith('.git/') });
+    X.syncDir(info.path, contentDir, { skip: (rel) => rel.startsWith('.in_use/') || rel.startsWith('.git/') });
     const files = X.walkFiles(contentDir);
     const hash = sha256(files.map((f) => `${f.rel}\u0000${X.sha256File(f.abs)}`).join('\n'));
     X.writeJson(meshFile, {
@@ -154,12 +153,11 @@ function readBundleMcp(contentDir) {
 }
 
 function buildCommon(contentDir, outDir) {
-  X.rmrf(outDir);
   X.ensureDir(outDir);
   const skillsSrc = path.join(contentDir, 'skills');
-  if (X.isDir(skillsSrc)) X.copyDir(skillsSrc, path.join(outDir, 'skills'));
+  if (X.isDir(skillsSrc)) X.syncDir(skillsSrc, path.join(outDir, 'skills'));
   const cmdsSrc = path.join(contentDir, 'commands');
-  if (X.isDir(cmdsSrc)) X.copyDir(cmdsSrc, path.join(outDir, 'commands'));
+  if (X.isDir(cmdsSrc)) X.syncDir(cmdsSrc, path.join(outDir, 'commands'));
 }
 
 /** Build a plugin package in the target agent's layout. Returns { dir, commands?, registered? }. */

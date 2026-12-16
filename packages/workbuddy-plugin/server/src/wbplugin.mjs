@@ -10,10 +10,10 @@ export const REPO_ROOT = path.resolve(__dirname, '..');
 /** Copy the runtime sources into packages/workbuddy-plugin/server so the plugin is self-contained. */
 export function buildWorkbuddyPlugin({ pluginDir = path.join(REPO_ROOT, 'packages', 'workbuddy-plugin') } = {}) {
   const serverDir = path.join(pluginDir, 'server');
-  X.rmrf(serverDir);
-  X.copyDir(path.join(REPO_ROOT, 'src'), path.join(serverDir, 'src'));
-  X.copyDir(path.join(REPO_ROOT, 'mcp'), path.join(serverDir, 'mcp'));
-  X.copyDir(path.join(REPO_ROOT, 'bin'), path.join(serverDir, 'bin'));
+  X.ensureDir(serverDir);
+  X.syncDir(path.join(REPO_ROOT, 'src'), path.join(serverDir, 'src'));
+  X.syncDir(path.join(REPO_ROOT, 'mcp'), path.join(serverDir, 'mcp'));
+  X.syncDir(path.join(REPO_ROOT, 'bin'), path.join(serverDir, 'bin'));
   fs.copyFileSync(path.join(REPO_ROOT, 'package.json'), path.join(serverDir, 'package.json'));
   return { pluginDir, serverDir };
 }
@@ -41,8 +41,7 @@ export function registerWorkbuddyPluginDir(pluginDir, { marketplaceName = 'workb
     fs.copyFileSync(marketFile, backup);
   }
   X.ensureDir(marketRoot);
-  X.rmrf(target);
-  X.copyDir(pluginDir, target);
+  X.syncDir(pluginDir, target);
   const market = X.readJson(marketFile, null) ?? {
     name: marketplaceName,
     description: `${marketplaceName} marketplace (auto-generated)`,

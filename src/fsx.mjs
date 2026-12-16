@@ -158,6 +158,55 @@ export function copyDir(src, dst, opts = {}) {
   }
 }
 
+/**
+ * Make dst mirror src without ever recursively deleting a directory:
+ * copy/overwrite files (skipping identical size+mtime), then delete stale files one by one.
+ * This keeps updates safe under bulk-delete guards and preserves mtimes of unchanged files.
+ */
+export function syncDir(src, dst, opts = {}) {
+  if (!isDir(src)) return;
+  const { skip = () => false } = opts;
+  const srcFiles = walkFiles(src, (r) => !skip(r));
+  const srcSet = new Set(srcFiles.map((f) => f.rel));
+  ensureDir(dst);
+  let lastDir = null;
+  for (const f of srcFiles) {
+    const to = path.join(dst, ...f.rel.split('/'));
+    const dir = path.dirname(to);
+    if (dir !== lastDir) {
+      ensureDir(dir);
+      lastDir = dir;
+    }
+    let same = false;
+    try {
+      const st = fs.statSync(to);
+      same = st.isFile() && st.size === f.size && Math.trunc(st.mtimeMs) === Math.trunc(f.mtimeMs);
+    } catch {
+      same = false;
+    }
+    if (!same) {
+      fs.copyFileSync(f.abs, to);
+      try {
+        const t = new Date(f.mtimeMs);
+        fs.utimesSync(to, t, t);
+      } catch {
+        /* best effort: mtime preservation only speeds up later syncs */
+      }
+    }
+  }
+  if (isDir(dst)) {
+    for (const f of walkFiles(dst)) {
+      if (!srcSet.has(f.rel)) {
+        try {
+          fs.rmSync(f.abs, { force: true });
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+}
+
 export function rmrf(p) {
   fs.rmSync(p, { recursive: true, force: true });
 }

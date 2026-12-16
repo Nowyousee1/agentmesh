@@ -111,8 +111,7 @@ function adoptSkill(ctx, name, srcDir, agentId, hash) {
     // Preview only: point the virtual hub entry at the agent's directory instead of copying it.
     setVirtualSkill(ctx, name, srcDir, meta, hash);
   } else {
-    X.rmrf(hp.content);
-    X.copyDir(srcDir, hp.content);
+    X.syncDir(srcDir, hp.content);
     X.writeJson(hp.meta, meta);
   }
   ctx.state.hub.skills[name] = { hash, source: agentId, updatedAt: nowIso() };
@@ -185,8 +184,7 @@ export function importSkills(ctx) {
         if (ctx.dryRun) {
           setVirtualSkill(ctx, name, dir, meta, agentHash);
         } else {
-          X.rmrf(hp.content);
-          X.copyDir(dir, hp.content);
+          X.syncDir(dir, hp.content);
         }
         updateMeshMeta(ctx, name, {
           description: meta.description,
