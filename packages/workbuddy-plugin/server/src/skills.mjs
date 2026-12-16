@@ -91,20 +91,29 @@ function updateMeshMeta(ctx, name, patch) {
   return meta;
 }
 
+function setVirtualSkill(ctx, name, contentDir, meta, hash) {
+  if (!ctx.virtualSkills) ctx.virtualSkills = new Map();
+  ctx.virtualSkills.set(name, { name, base: hubSkillPaths(ctx.paths, name).base, content: contentDir, meta, hash });
+}
+
 function adoptSkill(ctx, name, srcDir, agentId, hash) {
   const hp = hubSkillPaths(ctx.paths, name);
   const parsed = parseSkillMeta(srcDir);
-  if (!ctx.dryRun) {
+  const meta = {
+    name,
+    description: parsed.description,
+    source: agentId,
+    sources: [agentId],
+    hash,
+    updatedAt: nowIso()
+  };
+  if (ctx.dryRun) {
+    // Preview only: point the virtual hub entry at the agent's directory instead of copying it.
+    setVirtualSkill(ctx, name, srcDir, meta, hash);
+  } else {
     X.rmrf(hp.content);
     X.copyDir(srcDir, hp.content);
-    X.writeJson(hp.meta, {
-      name,
-      description: parsed.description,
-      source: agentId,
-      sources: [agentId],
-      hash,
-      updatedAt: nowIso()
-    });
+    X.writeJson(hp.meta, meta);
   }
   ctx.state.hub.skills[name] = { hash, source: agentId, updatedAt: nowIso() };
   setHubHash(ctx, name, hash);
@@ -166,13 +175,22 @@ export function importSkills(ctx) {
       if (observed !== undefined && observed === hubLast && hubLast === hubHash) {
         // Agent edited its copy while hub stayed the same → pull the edit into the hub.
         const parsed = parseSkillMeta(dir);
-        if (!ctx.dryRun) {
+        const meta = {
+          ...(X.readJson(hp.meta, {}) ?? {}),
+          description: parsed.description || X.readJson(hp.meta, {})?.description || '',
+          sources: [...new Set([...(X.readJson(hp.meta, {})?.sources ?? []), adapter.id])],
+          hash: agentHash,
+          updatedAt: nowIso()
+        };
+        if (ctx.dryRun) {
+          setVirtualSkill(ctx, name, dir, meta, agentHash);
+        } else {
           X.rmrf(hp.content);
           X.copyDir(dir, hp.content);
         }
         updateMeshMeta(ctx, name, {
-          description: parsed.description || X.readJson(hp.meta, {})?.description || '',
-          sources: [...new Set([...(X.readJson(hp.meta, {})?.sources ?? []), adapter.id])],
+          description: meta.description,
+          sources: meta.sources,
           hash: agentHash,
           updatedAt: nowIso()
         });
@@ -197,7 +215,10 @@ export function importSkills(ctx) {
 
 /** Phase 2: render hub skills into agents. */
 export function exportSkills(ctx) {
-  const hubSkills = listHubSkills(ctx.paths, ctx.hubSkillHashCache);
+  const hubMap = new Map(listHubSkills(ctx.paths, ctx.hubSkillHashCache).map((s) => [s.name, s]));
+  // Dry-run previews may include skills adopted/updated in memory only.
+  for (const [name, v] of ctx.virtualSkills ?? []) hubMap.set(name, v);
+  const hubSkills = [...hubMap.values()].sort((a, b) => a.name.localeCompare(b.name));
   for (const adapter of ctx.adapters) {
     if (!adapter.capabilities.skills) continue;
     if (adapter.direction === 'pull') continue; // pull-only: never write to this agent

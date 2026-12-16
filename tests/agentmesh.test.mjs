@@ -369,3 +369,48 @@ test('same skill conflicting in two agents is tracked per agent (skip sticks, ad
   const pendingCount = JSON.parse(run(home, ['conflicts', '--json']).stdout).filter((c) => c.status === 'pending').length;
   assert.equal(pendingCount, 0);
 });
+
+test('dry-run previews exports without touching any agent directory or the hub', () => {
+  const home = mkFixture();
+  const r = run(home, ['sync', '--dry-run', '--json']);
+  assert.equal(r.code, 0, r.stderr);
+  const j = JSON.parse(r.stdout);
+  assert.equal(j.summary.dryRun, true);
+  assert.ok(j.summary.exported.skills > 0, `expected preview exports, got ${JSON.stringify(j.summary)}`);
+  assert.ok(j.summary.imported.skills >= 4);
+  assert.ok(j.summary.changes > 0);
+  // Nothing written: no hub directory, no exported skills, no memory block, no MCP edits
+  assert.equal(fs.existsSync(path.join(home, '.agentmesh')), false);
+  assert.equal(fs.existsSync(path.join(home, '.workbuddy-ai', 'skills', 'beta')), false);
+  assert.equal(fs.existsSync(path.join(home, '.claude', 'skills', 'beta')), false);
+  const codexToml = fs.readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8');
+  assert.equal(codexToml.includes('wbonly'), false);
+  const codexAgents = fs.readFileSync(path.join(home, '.codex', 'AGENTS.md'), 'utf8');
+  assert.equal(codexAgents.includes('agentmesh:memory:start'), false);
+  // A real sync afterwards still performs the full bootstrap
+  const real = JSON.parse(run(home, ['sync', '--json']).stdout);
+  assert.ok(real.summary.dryRun === false && real.summary.changes > 0, JSON.stringify(real.summary));
+  assert.ok(fs.existsSync(path.join(home, '.workbuddy-ai', 'skills', 'beta', 'SKILL.md')));
+  assert.ok(fs.existsSync(path.join(home, '.agentmesh', 'skills', 'beta', 'content', 'SKILL.md')));
+});
+
+test('format-specific MCP tuning fields (startup timeout) do not cause sync oscillation', () => {
+  const home = mkFixture();
+  const codexTomlPath = path.join(home, '.codex', 'config.toml');
+  fs.writeFileSync(codexTomlPath, fs.readFileSync(codexTomlPath, 'utf8').replace('[mcp_servers.shared]\ncommand = "node"', '[mcp_servers.shared]\ncommand = "node"\nstartup_timeout_sec = 120'));
+  const r1 = run(home, ['sync', '--json']);
+  assert.equal(r1.code, 0, r1.stderr);
+  const s1 = JSON.parse(r1.stdout).summary;
+  assert.equal(s1.conflicts, 0, JSON.stringify(s1));
+  // Hub keeps the timeout; Claude/WorkBuddy copies simply don't carry it
+  const hubShared = readJson(path.join(home, '.agentmesh', 'mcp', 'servers.json')).servers.shared;
+  assert.equal(hubShared.startupTimeoutSec, 120);
+  // Second sync must be a no-op (no "updated-hub" ping-pong between formats)
+  const r2 = run(home, ['sync', '--json']);
+  assert.equal(r2.code, 0, r2.stderr);
+  const s2 = JSON.parse(r2.stdout).summary;
+  assert.equal(s2.changes, 0, JSON.stringify(s2));
+  assert.equal(s2.imported.mcp, 0, JSON.stringify(s2));
+  assert.equal(s2.exported.mcp, 0, JSON.stringify(s2));
+  assert.ok(fs.readFileSync(codexTomlPath, 'utf8').includes('startup_timeout_sec = 120'));
+});

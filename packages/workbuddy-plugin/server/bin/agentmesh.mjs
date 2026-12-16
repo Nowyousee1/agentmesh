@@ -121,7 +121,7 @@ function cmdAgents(flags) {
 }
 
 function cmdSync(flags) {
-  if (!isInitialized()) initHub();
+  if (!flags['dry-run'] && !isInitialized()) initHub();
   const { summary, report } = runSync({ dryRun: Boolean(flags['dry-run']) });
   printSummary(summary, report, flags);
 }

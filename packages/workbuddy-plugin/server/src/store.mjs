@@ -69,11 +69,12 @@ export function stateFor(state, agentId) {
  * writes atomically, and records what changed in the report.
  */
 export class Writer {
-  constructor({ agentId, syncTs, report, backup = true }) {
+  constructor({ agentId, syncTs, report, backup = true, dryRun = false }) {
     this.agentId = agentId;
     this.syncTs = syncTs;
     this.report = report;
     this.backupEnabled = backup;
+    this.dryRun = dryRun;
     this.paths = hubPaths();
     this.report.changeCount = this.report.changeCount ?? 0;
   }
@@ -100,10 +101,14 @@ export class Writer {
     return dst;
   }
 
-  /** Write a text file; returns { changed, backup }. */
+  /** Write a text file; returns { changed, backup }. In dry-run mode only reports what would change. */
   writeText(absPath, content) {
     const before = X.isFile(absPath) ? X.readText(absPath) : null;
     if (before === content) return { changed: false, backup: null };
+    if (this.dryRun) {
+      this.recordChange({ agent: this.agentId, path: absPath, action: before === null ? 'create' : 'update', before: before === null ? null : sha256(before), after: sha256(content), backup: null, dryRun: true });
+      return { changed: true, backup: null, dryRun: true };
+    }
     const backup = before === null ? null : this.backupFile(absPath);
     X.writeText(absPath, content);
     this.recordChange({
@@ -125,6 +130,10 @@ export class Writer {
   writeBuffer(absPath, buffer) {
     const before = X.isFile(absPath) ? fs.readFileSync(absPath) : null;
     if (before && Buffer.compare(before, buffer) === 0) return { changed: false, backup: null };
+    if (this.dryRun) {
+      this.recordChange({ agent: this.agentId, path: absPath, action: before === null ? 'create' : 'update', before: before === null ? null : sha256(before), after: sha256(buffer), backup: null, dryRun: true });
+      return { changed: true, backup: null, dryRun: true };
+    }
     const backup = before === null ? null : this.backupFile(absPath);
     X.ensureDir(path.dirname(absPath));
     fs.writeFileSync(absPath, buffer);
@@ -158,6 +167,10 @@ export class Writer {
   removeFile(absPath) {
     if (!X.isFile(absPath)) return { changed: false, backup: null };
     const before = X.readText(absPath);
+    if (this.dryRun) {
+      this.recordChange({ agent: this.agentId, path: absPath, action: 'delete', before: sha256(before), after: null, backup: null, dryRun: true });
+      return { changed: true, backup: null, dryRun: true };
+    }
     const backup = this.backupFile(absPath);
     fs.rmSync(absPath, { force: true });
     this.recordChange({

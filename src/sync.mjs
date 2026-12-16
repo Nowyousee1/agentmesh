@@ -1,6 +1,6 @@
 import path from 'node:path';
 import * as X from './fsx.mjs';
-import { hubPaths, loadHub, initHub, defaultHubConfig } from './config.mjs';
+import { hubPaths, loadHub, initHub, defaultHubConfig, isInitialized } from './config.mjs';
 import { loadState, saveState, loadConflicts, saveConflicts, stateFor, appendOperation, Writer } from './store.mjs';
 import { findConflictById } from './conflicts.mjs';
 import { activeAdapters, createAdapters, sortByPriority } from './registry.mjs';
@@ -53,14 +53,20 @@ export function createContext({ cfg, dryRun = false, syncTs = String(Date.now())
     writers: new Map()
   };
   for (const a of adapters) {
-    ctx.writers.set(a.id, new Writer({ agentId: a.id, syncTs, report, backup: cfg.policy?.backup !== false }));
+    ctx.writers.set(a.id, new Writer({ agentId: a.id, syncTs, report, backup: cfg.policy?.backup !== false, dryRun }));
   }
   return ctx;
 }
 
 export function runSync({ dryRun = false } = {}) {
-  initHub();
-  const cfg = loadHub();
+  let cfg;
+  if (dryRun) {
+    // Preview only: never create or modify the hub directory.
+    cfg = isInitialized() ? loadHub() : defaultHubConfig();
+  } else {
+    initHub();
+    cfg = loadHub();
+  }
   const syncTs = String(Date.now());
   const ctx = createContext({ cfg, dryRun, syncTs });
   ctx.report.agents = ctx.adapters.map((a) => ({ id: a.id, label: a.label, kind: a.kind, home: a.home, direction: a.direction }));

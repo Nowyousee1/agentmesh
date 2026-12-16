@@ -83,9 +83,11 @@ export function sanitizeServer(serverName, raw) {
   return canonical;
 }
 
-/** Comparable hash payload: everything except bookkeeping fields. */
+/** Comparable hash payload: everything except bookkeeping fields and per-format tuning knobs. */
 export function canonicalComparable(canonical) {
-  const { sources, updatedAt, ...rest } = canonical;
+  // Timeouts only exist in some agent formats (e.g. Codex startup_timeout_sec). Excluding them
+  // from identity keeps an agent that cannot store them from looking "diverged" on every sync.
+  const { sources, updatedAt, startupTimeoutSec, toolTimeoutSec, ...rest } = canonical;
   return rest;
 }
 

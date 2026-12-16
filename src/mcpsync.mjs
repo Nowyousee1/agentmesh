@@ -36,6 +36,7 @@ function markAgentMcp(ctx, agentId, name, hash) {
 /** Phase 1: import MCP server definitions from agents into the hub. */
 export function importMcp(ctx) {
   const doc = loadServersDoc(ctx.paths);
+  ctx.serversDoc = doc;
   let dirty = false;
   for (const adapter of ctx.adapters) {
     if (!adapter.capabilities.mcp || adapter.mcpMode === 'none') continue;
@@ -93,7 +94,9 @@ export function importMcp(ctx) {
 
 /** Phase 2: render hub MCP servers into agents. */
 export function exportMcp(ctx) {
-  const doc = loadServersDoc(ctx.paths);
+  // Reuse the in-memory doc from importMcp so dry-run previews see newly adopted servers.
+  const doc = ctx.serversDoc ?? loadServersDoc(ctx.paths);
+  ctx.serversDoc = doc;
   const names = Object.keys(doc.servers).sort();
   for (const adapter of ctx.adapters) {
     if (!adapter.capabilities.mcp || adapter.mcpMode === 'none') continue;
