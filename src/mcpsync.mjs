@@ -103,7 +103,7 @@ export function exportMcp(ctx) {
     if (adapter.direction === 'pull') continue;
     if (adapter.mcpMode === 'manual') {
       const connections = names
-        .filter((n) => !isPending(ctx, 'mcp', n, adapter.id))
+        .filter((n) => !isPending(ctx, 'mcp', n, adapter.id) && !isSkippedFor(ctx, 'mcp', n, adapter.id))
         .map((n) => {
           const s = doc.servers[n];
           return {
@@ -229,6 +229,12 @@ export function adaptMcpConflict(ctx, name, adapterId) {
   const newHash = hashServer(merged);
   if (!ctx.dryRun) saveServersDoc(ctx.paths, doc);
   ctx.state.hub.mcp[name] = { hash: newHash, updatedAt: nowIso() };
+  if (adapter.mcpMode === 'manual') {
+    // Agent storage is read-only (e.g. DSH): the merged definition lands in the hub and the
+    // next sync regenerates exports/<agent>/connections.json for manual import.
+    ctx.report.exported.mcp.push({ name, to: adapterId, action: 'adapted', transport: merged.transport, manual: true });
+    return { name, merged: newHash, adapterId, manual: true, preview: maskServer(merged) };
+  }
   // Push the merged definition to the conflicting agent right away.
   const { server } = renderForTarget(merged, existingRaw);
   adapter.writeMcp(ctx.writers.get(adapterId), [server]);

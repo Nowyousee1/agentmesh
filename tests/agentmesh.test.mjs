@@ -414,3 +414,31 @@ test('format-specific MCP tuning fields (startup timeout) do not cause sync osci
   assert.equal(s2.exported.mcp, 0, JSON.stringify(s2));
   assert.ok(fs.readFileSync(codexTomlPath, 'utf8').includes('startup_timeout_sec = 120'));
 });
+
+test('DSH read-only MCP conflict: adapt merges into hub + manual export, never writes DSH storage', () => {
+  const home = mkFixture();
+  assert.equal(run(home, ['sync', '--json']).code, 0);
+  // Both sides diverge: hub definition and DSH's internal connector
+  const hubFile = path.join(home, '.agentmesh', 'mcp', 'servers.json');
+  const hubDoc = readJson(hubFile);
+  hubDoc.servers.dshonly.args = ['hub-v2.js'];
+  fs.writeFileSync(hubFile, JSON.stringify(hubDoc, null, 2));
+  const dshPath = path.join(home, '.dsh', 'storages', 'mcp_connector.json');
+  const dshDoc = readJson(dshPath);
+  dshDoc.tables.connections['json-dshonly'].args = ['dsh-edited.js'];
+  const dshText = JSON.stringify(dshDoc, null, 2);
+  fs.writeFileSync(dshPath, dshText);
+  assert.equal(run(home, ['sync', '--json']).code, 0);
+  const pending = JSON.parse(run(home, ['conflicts', '--json']).stdout).filter((c) => c.status === 'pending');
+  assert.ok(pending.some((c) => c.id === 'mcp:dshonly@dsh'), JSON.stringify(pending.map((c) => c.id)));
+  const adapt = run(home, ['resolve', 'mcp:dshonly@dsh', '--adapt']);
+  assert.equal(adapt.code, 0, adapt.stderr);
+  // DSH storage untouched, hub keeps hub version, manual export file carries merged server
+  assert.equal(fs.readFileSync(dshPath, 'utf8'), dshText);
+  assert.deepEqual(readJson(hubFile).servers.dshonly.args, ['hub-v2.js']);
+  const conn = readJson(path.join(home, '.agentmesh', 'exports', 'dsh', 'connections.json'));
+  const exported = conn.connections.find((c) => c.name === 'dshonly');
+  assert.ok(exported, JSON.stringify(conn.connections.map((c) => c.name)));
+  assert.deepEqual(exported.args, ['hub-v2.js']);
+  assert.equal(JSON.parse(run(home, ['conflicts', '--json']).stdout).filter((c) => c.status === 'pending').length, 0);
+});
