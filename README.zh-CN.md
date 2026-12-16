@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Node.js >= 22.5](https://img.shields.io/badge/node-%3E%3D22.5-339933.svg)](https://nodejs.org)
-[![Agents: 9](https://img.shields.io/badge/agents-9-60a5fa.svg)](#支持的-agent-与自动发现)
+[![内置适配器: 18+](https://img.shields.io/badge/adapters-18%2B-60a5fa.svg)](#支持的-agent-与自动发现)
 
 让一台电脑上所有 AI agent（Codex、WorkBuddy、Claude Code、DeepSeek Harness / DSH，以及 Cursor、Gemini CLI、OpenCode、Windsurf、Qwen Code 等）**共享同一份 skills、MCP 定义、memory、plugins、commands 与 subagents**。
 
@@ -31,9 +31,79 @@
 | WorkBuddy | `~/.workbuddy-ai`（`WORKBUDDY_CONFIG_DIR`） | ✅ | ✅ 读写 | ✅ `user-*-personal/MEMORY.md`（pointer） | ✅ | 双向 |
 | Claude Code | `~/.claude` + `~/.claude.json`（`CLAUDE_CONFIG_DIR`） | ✅ | ✅ 读写 | ✅ `CLAUDE.md` | ✅ | 双向 |
 | DeepSeek Harness (DSH) | `~/.dsh`（`DSH_HOME`） | ✅ | 只读（手动导入） | ✅ `AGENTS.md` | ✅ | 双向（MCP 手动） |
-| Cursor / Gemini CLI / OpenCode / Windsurf / Qwen Code | 各自配置目录 | — | ✅（按各自 `mcpServers` 格式） | — | — | 双向 |
+| TRAE（国内版 / 国际版） | `%APPDATA%/Trae CN/User` 或 `%APPDATA%/Trae/User`（`TRAE_HOME`） | — | ✅ 读写（`mcp.json`） | — | — | 双向 |
+| Qoder | `~/.qoder`（`QODER_HOME`） | ✅ `skills/` | ✅ 读写（`mcp.json`） | — | — | 双向 |
+| Qoder CN CLI | `~/.qoder-cn`（`QODER_CN_HOME`） | — | — | ✅ `AGENTS.md` + `rules/` | — | 双向 |
+| ZCode（智谱 Z.ai） | `~/.zcode`（`ZCODE_HOME`） | — | ✅ 读写（`cli/config.json` → `mcp.servers`） | — | — | 双向 |
+| AnythingLLM | `%APPDATA%/anythingllm-desktop/storage`（`ANYTHINGLLM_HOME`） | — | ✅ 读写（`plugins/anythingllm_mcp_servers.json`） | — | — | 双向 |
+| Cline | `~/.cline/data` 或 VS Code globalStorage（`CLINE_HOME`） | — | ✅ 读写（`settings/cline_mcp_settings.json`） | — | — | 双向 |
+| Roo Code | VS Code globalStorage `rooveterinaryinc.roo-cline`（`ROO_HOME`） | — | ✅ 读写（`settings/cline_mcp_settings.json`） | — | — | 双向 |
+| Kilo Code | `~/.kilocode`（`KILO_HOME`） | — | ✅ 读写（`mcp.json`） | — | — | 双向 |
+| Kiro | `~/.kiro`（`KIRO_HOME`） | ✅ `skills/` | ✅ 读写（`settings/mcp.json`） | ✅ `steering/*.md` | — | 双向 |
+| Cursor | `~/.cursor` | ✅ `skills/` | ✅ 读写（`mcp.json`） | — | — | 双向 |
+| Gemini CLI | `~/.gemini` | ✅ `skills/` | ✅ 读写（`settings.json`，`httpUrl`） | ✅ `GEMINI.md` | — | 双向 |
+| OpenCode | `~/.config/opencode` 或 `~/.opencode` | ✅ `skills/` | ✅ 读写（`opencode.json`） | ✅ `AGENTS.md` | — | 双向 |
+| Windsurf | `~/.codeium/windsurf` | — | ✅ 读写（`mcp_config.json`） | ✅ `memories/global_rules.md` | — | 双向 |
+| Qwen Code | `~/.qwen` | ✅ `skills/` | ✅ 读写（`settings.json`，`httpUrl`） | ✅ `QWEN.md` | — | 双向 |
 
-只探测实际存在的目录；未安装的 agent 自动忽略。总库位置可用 `AGENTMESH_HOME` 覆盖（默认 `~/.agentmesh`）。
+只探测实际存在的目录；未安装的 agent 自动忽略。总库位置可用 `AGENTMESH_HOME` 覆盖（默认 `~/.agentmesh`）。写回 MCP 时会保留各端自己的附加字段（例如 Cline 的 `timeout` / `disabled`、AnythingLLM 的 `anythingllm.autoStart`、ZCode 配置文件里的其他键）。
+
+## 自制 Agent / Harness 怎么接入
+
+内置列表不可能覆盖所有工具，而且不少开发者会自己写 agent 或 harness。agentmesh 提供三种方式，**都不用改 agentmesh 源码**：
+
+### 1. 约定自动发现（只读）
+
+很多自制 harness 已经遵循社区约定。`agentmesh agent discover` 会只读扫描主目录下的隐藏目录和 `%APPDATA%` 顶层目录，识别：
+
+- 含 `mcpServers` 的 `mcp.json` / `.mcp.json` / `mcp_settings.json` / `cline_mcp_settings.json` / `settings/mcp.json` / `config/mcp.json`
+- 含 `mcp.servers` 的 `cli/config.json`（ZCode 风格）
+- `skills/<name>/SKILL.md`
+- `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `MEMORY.md` / `QWEN.md`
+- 带 `.md` 的 `steering/`、`rules/`、`memories/` 目录
+- `commands/`、`plugins/cache/`
+
+它只打印候选和可直接执行的接入命令，**不会自动注册或写入任何目录**。
+
+### 2. 一条命令声明
+
+```bash
+agentmesh agent discover                                   # 查看候选
+agentmesh agent add myharness --home=~/.myharness --auto   # 按识别到的约定自动填充
+# 或者手动指定：
+agentmesh agent add myharness --home=~/.myharness \
+  --skills=skills --mcp=mcp.json --mcp-format=mcpServers \
+  --memory=AGENTS.md --memory-dir=rules --commands=commands --plugins=plugins/cache \
+  --env=MYHARNESS_HOME --label="My Harness"
+agentmesh agent list                                       # 列表中显示 [自定义]
+agentmesh agent remove myharness
+agentmesh agent template                                   # 打印 JSON 模板
+```
+
+声明会保存到 `~/.agentmesh/agents.d/<id>.json`，下次 `agentmesh sync` 就会像内置 agent 一样从它导入、向它渲染。**声明之前不会往该 harness 目录写任何东西**。
+
+### 3. 描述符字段（JSON）
+
+```json
+{
+  "id": "myharness",
+  "label": "My Harness",
+  "home": "~/.myharness",
+  "envVar": "MYHARNESS_HOME",
+  "skillsDir": "skills",
+  "mcp": { "file": "mcp.json", "format": "mcpServers" },
+  "memoryFile": "AGENTS.md",
+  "memoryImportDirs": ["rules"],
+  "commandsDir": "commands",
+  "pluginsDir": "plugins/cache",
+  "pluginManifests": ["plugin.json"]
+}
+```
+
+- 所有路径相对 `home`；`home` 支持 `~`、`%VAR%`、`${VAR}`。也可以把描述符直接写进 `~/.agentmesh/hub.json` 的 `customAgents: [...]`。
+- `mcp.format` 可选：`mcpServers`（标准 `{ "mcpServers": {...} }`）、`gemini`（远程用 `httpUrl`）、`opencode`（`mcp` 映射，`type: local|remote`）、`zcode`（嵌套 `mcp.servers`）。
+- 省略哪项能力，就对该 harness 关闭哪项能力。`memoryFile` 是共享记忆摘要块的渲染目标；`memoryImportDirs` 是额外导入的 Markdown 目录（按 `##` 章节拆成记忆）。
+- 自定义 agent 同样支持按 agent 覆盖（`home`、`enabled`、`direction: both|pull|push|off`），写在 `~/.agentmesh/hub.json` 的 `agents.<id>` 里或用上面的环境变量。
 
 ## 工作方式
 
@@ -110,6 +180,7 @@ agentmesh mcp list | add <name> ... | remove <name>
 agentmesh memory list | search <词> | add --title=.. --body=.. --kind=rule | show <id>
 agentmesh plugin list
 agentmesh plugin export <name> --to=workbuddy   # 也可 --to=codex / --to=claude
+agentmesh agent discover | add | remove | list | template
 ```
 
 ### 在 WorkBuddy 中安装（加载即自动同步）
@@ -136,7 +207,8 @@ node bin/agentmesh.mjs install-workbuddy-plugin # 注册到 WorkBuddy 本地插�
 
 ```
 ~/.agentmesh/
-  hub.json              配置（agents、policy、优先级）
+  hub.json              配置（agents、policy、优先级、可选 customAgents）
+  agents.d/*.json       自定义 agent / harness 描述符
   state.json            托管/观察哈希、哈希缓存
   conflicts.json        冲突及处理状态（按 kind:name@agent）
   skills/<name>/        content/ + mesh.json（来源、描述、哈希）
@@ -165,6 +237,8 @@ npm test                 # node --test tests/agentmesh.test.mjs，全部在临�
 ## 已知边界
 
 - DSH 的 MCP 连接存放在内部存储里，agentmesh 不直接改写，只导出 `exports/dsh/connections.json` 供手动添加。
+- 部分 agent 只开放了部分能力：TRAE、AnythingLLM 仅 MCP；Qoder CN CLI 仅记忆（其 `settings.json` 的 MCP 结构随版本变化，暂不写入）；ZCode 目前仅 MCP。
+- YAML 配置型 agent（Continue、Goose）和自定义 JSON 结构的编辑器（Zed `context_servers`、Amp）暂未内置；JSON 类自制 harness 现在就可以用自定义描述符接入。
 - Hooks 仅备份不跨端应用。
 - 插件"同步"是清单索引 + 可移植包（无二进制、≤5MB、含 skills 或 MCP）；带原生二进制的大型插件只记清单，不搬运。
 - 两个 agent 同时改了同一技能会产生冲突，需要人工选择 `skip` 或 `adapt`，不会自动猜。

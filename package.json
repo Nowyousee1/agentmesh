@@ -1,6 +1,6 @@
 {
   "name": "agentmesh",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "One shared hub for skills, MCP servers, memory and plugins across every AI coding agent on your machine.",
   "keywords": [

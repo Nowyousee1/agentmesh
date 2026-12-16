@@ -4,14 +4,24 @@ import { createWorkbuddyAdapter } from './adapters/workbuddy.mjs';
 import { createDshAdapter } from './adapters/dsh.mjs';
 import { createClaudeAdapter } from './adapters/claude.mjs';
 import { createGenericAdapter, GENERIC_AGENT_DESCRIPTORS } from './adapters/generic.mjs';
+import { loadCustomAgentDescriptors } from './customagents.mjs';
+
+const NATIVE_IDS = ['codex', 'workbuddy', 'dsh', 'claude'];
+
+export function builtinAgentIds() {
+  return [...NATIVE_IDS, ...GENERIC_AGENT_DESCRIPTORS.map((d) => d.id)];
+}
 
 export function createAdapters(cfg) {
+  const builtin = new Set(builtinAgentIds());
+  const custom = loadCustomAgentDescriptors(cfg).filter((d) => !builtin.has(d.id));
   const list = [
     createCodexAdapter(cfg),
     createWorkbuddyAdapter(cfg),
     createDshAdapter(cfg),
     createClaudeAdapter(cfg),
-    ...GENERIC_AGENT_DESCRIPTORS.map((d) => createGenericAdapter(d, cfg))
+    ...GENERIC_AGENT_DESCRIPTORS.map((d) => createGenericAdapter(d, cfg)),
+    ...custom.map((d) => createGenericAdapter(d, cfg))
   ];
   for (const a of list) {
     a.enabled = agentEnabled(cfg, a.id);

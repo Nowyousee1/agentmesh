@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Node.js >= 22.5](https://img.shields.io/badge/node-%3E%3D22.5-339933.svg)](https://nodejs.org)
-[![Agents: 9](https://img.shields.io/badge/agents-9-60a5fa.svg)](#supported-agents-and-auto-discovery)
+[![Built-in adapters: 18](https://img.shields.io/badge/adapters-18%2B-60a5fa.svg)](#supported-agents-and-auto-discovery)
 
 Give every AI coding agent on your machine — Codex, WorkBuddy, Claude Code, DeepSeek Harness (DSH), plus Cursor, Gemini CLI, OpenCode, Windsurf and Qwen Code — **one shared set of skills, MCP definitions, memory, plugins, commands and subagents**.
 
@@ -31,9 +31,79 @@ The typical story: you have been using Codex for months and it is full of skills
 | WorkBuddy | `~/.workbuddy-ai` (`WORKBUDDY_CONFIG_DIR`) | ✅ | ✅ read/write | ✅ `user-*-personal/MEMORY.md` (pointer) | ✅ | two-way |
 | Claude Code | `~/.claude` + `~/.claude.json` (`CLAUDE_CONFIG_DIR`) | ✅ | ✅ read/write | ✅ `CLAUDE.md` | ✅ | two-way |
 | DeepSeek Harness (DSH) | `~/.dsh` (`DSH_HOME`) | ✅ | read-only (manual import) | ✅ `AGENTS.md` | ✅ | two-way (MCP manual) |
-| Cursor / Gemini CLI / OpenCode / Windsurf / Qwen Code | their own config directories | — | ✅ (each one's `mcpServers` shape) | — | — | two-way |
+| TRAE (CN / international) | `%APPDATA%/Trae CN/User` or `%APPDATA%/Trae/User` (`TRAE_HOME`) | — | ✅ read/write (`mcp.json`) | — | — | two-way |
+| Qoder | `~/.qoder` (`QODER_HOME`) | ✅ `skills/` | ✅ read/write (`mcp.json`) | — | — | two-way |
+| Qoder CN CLI | `~/.qoder-cn` (`QODER_CN_HOME`) | — | — | ✅ `AGENTS.md` + `rules/` | — | two-way |
+| ZCode (Z.ai) | `~/.zcode` (`ZCODE_HOME`) | — | ✅ read/write (`cli/config.json` → `mcp.servers`) | — | — | two-way |
+| AnythingLLM | `%APPDATA%/anythingllm-desktop/storage` (`ANYTHINGLLM_HOME`) | — | ✅ read/write (`plugins/anythingllm_mcp_servers.json`) | — | — | two-way |
+| Cline | `~/.cline/data` or VS Code globalStorage (`CLINE_HOME`) | — | ✅ read/write (`settings/cline_mcp_settings.json`) | — | — | two-way |
+| Roo Code | VS Code globalStorage `rooveterinaryinc.roo-cline` (`ROO_HOME`) | — | ✅ read/write (`settings/cline_mcp_settings.json`) | — | — | two-way |
+| Kilo Code | `~/.kilocode` (`KILO_HOME`) | — | ✅ read/write (`mcp.json`) | — | — | two-way |
+| Kiro | `~/.kiro` (`KIRO_HOME`) | ✅ `skills/` | ✅ read/write (`settings/mcp.json`) | ✅ `steering/*.md` | — | two-way |
+| Cursor | `~/.cursor` | ✅ `skills/` | ✅ read/write (`mcp.json`) | — | — | two-way |
+| Gemini CLI | `~/.gemini` | ✅ `skills/` | ✅ read/write (`settings.json`, `httpUrl`) | ✅ `GEMINI.md` | — | two-way |
+| OpenCode | `~/.config/opencode` or `~/.opencode` | ✅ `skills/` | ✅ read/write (`opencode.json`) | ✅ `AGENTS.md` | — | two-way |
+| Windsurf | `~/.codeium/windsurf` | — | ✅ read/write (`mcp_config.json`) | ✅ `memories/global_rules.md` | — | two-way |
+| Qwen Code | `~/.qwen` | ✅ `skills/` | ✅ read/write (`settings.json`, `httpUrl`) | ✅ `QWEN.md` | — | two-way |
 
-Only directories that actually exist are probed; agents that are not installed are ignored. The hub location can be overridden with `AGENTMESH_HOME` (defaults to `~/.agentmesh`).
+Only directories that actually exist are probed; agents that are not installed are ignored. The hub location can be overridden with `AGENTMESH_HOME` (defaults to `~/.agentmesh`). MCP entries keep each app's own extra fields (for example Cline's `timeout` / `disabled`, AnythingLLM's `anythingllm.autoStart`, ZCode's unrelated config keys) untouched.
+
+## Custom agents and harnesses
+
+Not every agent is on the list — and some people build their own agent or harness. agentmesh has three ways to cover them, without touching agentmesh's source code:
+
+### 1. Convention discovery (read-only)
+
+Many home-grown harnesses already follow de-facto conventions. `agentmesh agent discover` scans dot-directories in your home and top-level `%APPDATA%` folders (read-only) and looks for:
+
+- `mcp.json`, `.mcp.json`, `mcp_settings.json`, `cline_mcp_settings.json`, `settings/mcp.json`, `config/mcp.json` containing `mcpServers`
+- `cli/config.json` containing `mcp.servers` (ZCode style)
+- `skills/<name>/SKILL.md`
+- `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `MEMORY.md` / `QWEN.md`
+- `steering/`, `rules/` or `memories/` with `.md` files
+- `commands/` and `plugins/cache/`
+
+It only prints candidates and a ready-to-run command — nothing is registered or written automatically.
+
+### 2. Declare it in one command
+
+```bash
+agentmesh agent discover                                   # see candidates
+agentmesh agent add myharness --home=~/.myharness --auto   # auto-fill from detected conventions
+# or be explicit:
+agentmesh agent add myharness --home=~/.myharness \
+  --skills=skills --mcp=mcp.json --mcp-format=mcpServers \
+  --memory=AGENTS.md --memory-dir=rules --commands=commands --plugins=plugins/cache \
+  --env=MYHARNESS_HOME --label="My Harness"
+agentmesh agent list                                       # shows [自定义] custom agents
+agentmesh agent remove myharness
+agentmesh agent template                                   # print a JSON template
+```
+
+This writes a small descriptor to `~/.agentmesh/agents.d/<id>.json`; the next `agentmesh sync` imports from and renders into that harness like any built-in agent. Nothing is written into the harness directory before you declare it.
+
+### 3. Descriptor reference (JSON)
+
+```json
+{
+  "id": "myharness",
+  "label": "My Harness",
+  "home": "~/.myharness",
+  "envVar": "MYHARNESS_HOME",
+  "skillsDir": "skills",
+  "mcp": { "file": "mcp.json", "format": "mcpServers" },
+  "memoryFile": "AGENTS.md",
+  "memoryImportDirs": ["rules"],
+  "commandsDir": "commands",
+  "pluginsDir": "plugins/cache",
+  "pluginManifests": ["plugin.json"]
+}
+```
+
+- Every path is relative to `home`; `home` itself supports `~`, `%VAR%` and `${VAR}`. The descriptor can also live inline in `~/.agentmesh/hub.json` under `customAgents: [...]`.
+- `mcp.format`: `mcpServers` (standard `{ "mcpServers": {...} }`), `gemini` (`httpUrl` for remote), `opencode` (`mcp` map with `type: local|remote`), `zcode` (nested `mcp.servers`).
+- Any capability you omit is simply disabled for that harness. `memoryFile` is where the shared memory digest block is rendered; `memoryImportDirs` are extra folders of Markdown whose `##` sections are imported into the hub.
+- Per-agent overrides (`home`, `enabled`, `direction: both|pull|push|off`) work for custom agents too, either via `~/.agentmesh/hub.json` `agents.<id>` or the env variable above.
 
 ## How it works
 
@@ -110,6 +180,7 @@ agentmesh mcp list | add <name> ... | remove <name>
 agentmesh memory list | search <query> | add --title=.. --body=.. --kind=rule | show <id>
 agentmesh plugin list
 agentmesh plugin export <name> --to=workbuddy   # also --to=codex / --to=claude
+agentmesh agent discover | add | remove | list | template
 ```
 
 ### Install in WorkBuddy (auto-sync on load)
@@ -136,7 +207,8 @@ MCP tools exposed by the plugin:
 
 ```
 ~/.agentmesh/
-  hub.json              config (agents, policy, priority)
+  hub.json              config (agents, policy, priority, optional customAgents)
+  agents.d/*.json       custom agent / harness descriptors
   state.json            managed/observed hashes, hash cache
   conflicts.json        conflicts and resolution status (per kind:name@agent)
   skills/<name>/        content/ + mesh.json (source, description, hash)
@@ -165,6 +237,8 @@ Performance: on real data with ~1,400 skill directories and ~29k files, an incre
 ## Known limits
 
 - DSH keeps MCP connections in its internal storage; agentmesh never rewrites it and only exports `exports/dsh/connections.json` for manual import.
+- Some agents only expose part of the surface: TRAE and AnythingLLM are MCP-only; Qoder CN CLI is memory-only (its `settings.json` MCP layout is version-specific and not written); ZCode is MCP-only for now.
+- YAML-config agents (Continue, Goose) and editors with custom JSON shapes (Zed `context_servers`, Amp) are not built in yet; a JSON-based harness can be connected today through a custom agent descriptor.
 - Hooks are snapshotted for backup only, never applied across agents.
 - Plugin "sync" is an inventory plus portable bundles (no binaries, ≤ 5 MB, containing skills or MCP); large plugins with native binaries are inventoried only.
 - When two agents edit the same skill, a conflict is raised and a human picks `skip` or `adapt`; agentmesh does not guess.

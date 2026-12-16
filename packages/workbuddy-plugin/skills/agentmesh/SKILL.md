@@ -48,3 +48,4 @@ description: "跨 agent 共享层：让本机所有 AI agent（Codex、WorkBuddy
 
 - 总库：`~/.agentmesh`（技能 `skills/`、MCP `mcp/servers.json`、记忆 `memory/`、插件 `plugins/`、冲突 `conflicts.json`、备份 `backups/`）
 - 命令行入口（排查用）：`node "${PLUGIN_ROOT}/server/bin/agentmesh.mjs" status`（或全局 `agentmesh status`）
+- 用户问「我的自制 agent / harness 能不能接入」时：先运行 `agentmesh agent discover`（只读）看是否符合常见约定；确认后让用户决定是否执行 `agentmesh agent add <id> --home=<目录> --auto` 写入 `~/.agentmesh/agents.d/`，再 `agentmesh sync`。不要擅自注册。

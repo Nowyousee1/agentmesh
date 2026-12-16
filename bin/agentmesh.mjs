@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as X from '../src/fsx.mjs';
-import { hubPaths, loadHub, saveHub, initHub, isInitialized } from '../src/config.mjs';
+import { hubPaths, loadHub, saveHub, initHub, isInitialized, expand, defaultHubConfig } from '../src/config.mjs';
 import { collectStatus, runSync, listConflicts, resolveConflict } from '../src/sync.mjs';
 import { listHubSkills } from '../src/skills.mjs';
 import { loadServersDoc, saveServersDoc, hashServer } from '../src/mcpsync.mjs';
@@ -13,8 +13,16 @@ import { listBundles, buildPluginPackage } from '../src/plugins.mjs';
 import { buildWorkbuddyPlugin, registerWorkbuddyPluginDir, REPO_ROOT } from '../src/wbplugin.mjs';
 import { startMcpServer } from '../src/mcp-server.mjs';
 import { nowIso } from '../src/util.mjs';
+import { createAdapters } from '../src/registry.mjs';
+import {
+  discoverCustomAgents,
+  descriptorFromFlags,
+  saveCustomDescriptor,
+  removeCustomDescriptor,
+  agentsDDir
+} from '../src/customagents.mjs';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 function parseArgs(args) {
   const positional = [];
@@ -106,8 +114,20 @@ function cmdStatus(flags) {
   }
 }
 
+function discoverCandidatesForStatus(st) {
+  try {
+    return discoverCustomAgents({
+      knownIds: st.agents.map((a) => a.id),
+      knownHomes: st.agents.map((a) => a.home)
+    });
+  } catch {
+    return [];
+  }
+}
+
 function cmdAgents(flags) {
   const st = collectStatus();
+  const candidates = flags['no-discover'] ? [] : discoverCandidatesForStatus(st);
   if (flags.json) {
     printJson(st.agents);
     return;
@@ -115,9 +135,107 @@ function cmdAgents(flags) {
   out('适配器（自动探测）');
   for (const a of st.agents) {
     const caps = Object.entries(a.capabilities).filter(([, v]) => v).map(([k]) => k).join(',');
-    out(`  ${a.id.padEnd(10)} ${a.label.padEnd(22)} ${a.detected ? '已发现' : '未安装'}  能力: ${caps || '—'}  MCP: ${a.mcpMode}`);
-    out(`             home: ${a.home}`);
+    const tag = a.kind === 'custom' ? ' [自定义]' : '';
+    out(`  ${a.id.padEnd(13)} ${(a.label + tag).padEnd(28)} ${a.detected ? '已发现' : '未安装'}  能力: ${caps || '—'}  MCP: ${a.mcpMode}`);
+    out(`                home: ${a.home}`);
   }
+  if (candidates.length) {
+    out('');
+    out(`提示: 发现 ${candidates.length} 个未接入的自定义 agent 候选（${candidates.map((c) => c.id).join(', ')}）`);
+    out('      运行 agentmesh agent discover 查看接入命令（不会自动写入任何目录）。');
+  }
+}
+
+function cmdAgent(positional, flags) {
+  const sub = positional[0] ?? 'list';
+  if (sub === 'list') return cmdAgents(flags);
+  if (sub === 'discover') {
+    const cfg = isInitialized() ? loadHub() : defaultHubConfig();
+    const adapters = createAdapters(cfg);
+    const cands = discoverCustomAgents({
+      knownIds: adapters.map((a) => a.id),
+      knownHomes: adapters.map((a) => a.home)
+    });
+    if (flags.json) {
+      printJson(cands);
+      return;
+    }
+    if (!cands.length) {
+      out('没有发现新的自定义 agent 候选。');
+      out('如果你的自制 harness 不符合常见约定，可直接声明: agentmesh agent add <id> --home=<目录> [--skills=skills] [--mcp=mcp.json] [--memory=AGENTS.md]');
+      return;
+    }
+    out('发现可能可接入的自定义 agent / harness（只读扫描，尚未写入任何配置）：');
+    for (const c of cands) {
+      const hints = [
+        c.hints.skillsDir && 'skills',
+        c.hints.mcp && `mcp:${c.hints.mcp.file}(${c.hints.mcp.format})`,
+        c.hints.memoryFile && `memory:${c.hints.memoryFile}`,
+        c.hints.commandsDir && 'commands',
+        c.hints.pluginsDir && 'plugins'
+      ]
+        .filter(Boolean)
+        .join(', ');
+      out(`  - ${c.id.padEnd(16)} ${c.label}  ${c.home}`);
+      out(`      识别到: ${hints}`);
+      out(`      接入:   agentmesh agent add ${c.id} --home="${c.home}" --auto`);
+    }
+    return;
+  }
+  if (sub === 'add') {
+    if (!isInitialized()) initHub();
+    const id = String(positional[1] ?? flags.id ?? '').toLowerCase();
+    if (!id) {
+      throw new Error(
+        '用法: agentmesh agent add <id> --home=<dir> [--auto] [--label=..] [--env=VAR] [--skills=skills] [--mcp=mcp.json] [--mcp-format=mcpServers] [--memory=AGENTS.md] [--memory-dir=rules] [--commands=commands] [--plugins=plugins/cache]'
+      );
+    }
+    const desc = descriptorFromFlags(id, flags);
+    const saved = saveCustomDescriptor(desc);
+    if (flags.json) {
+      printJson({ ...saved, next: '运行 agentmesh sync 生效' });
+      return;
+    }
+    out(`已保存自定义 agent「${desc.label}」(${desc.id}) → ${saved.file}`);
+    out(`  home: ${expand(desc.home)}`);
+    const caps = [
+      desc.skillsDir && `skills=${desc.skillsDir}`,
+      desc.mcp && `mcp=${desc.mcp.file}(${desc.mcp.format})`,
+      (desc.memoryFile || desc.memoryImportDirs) && `memory=${desc.memoryFile ?? desc.memoryImportDirs?.join(',')}`,
+      desc.commandsDir && `commands=${desc.commandsDir}`,
+      desc.pluginsDir && `plugins=${desc.pluginsDir}`
+    ].filter(Boolean);
+    out(`  能力: ${caps.join(' / ') || '（未识别到任何目录，请用 --skills/--mcp/--memory 手动指定）'}`);
+    out('下一步: 运行 agentmesh sync，让总库收编并对接这个 agent。');
+    return;
+  }
+  if (sub === 'remove') {
+    const id = String(positional[1] ?? '').toLowerCase();
+    if (!id) throw new Error('用法: agentmesh agent remove <id>');
+    const removed = removeCustomDescriptor(id);
+    if (flags.json) return printJson({ id, removed });
+    out(removed ? `已移除自定义 agent: ${id}` : `没有找到自定义 agent: ${id}`);
+    return;
+  }
+  if (sub === 'template') {
+    const tpl = {
+      id: 'myharness',
+      label: 'My Harness',
+      home: '~/.myharness',
+      envVar: 'MYHARNESS_HOME',
+      skillsDir: 'skills',
+      mcp: { file: 'mcp.json', format: 'mcpServers' },
+      memoryFile: 'AGENTS.md',
+      memoryImportDirs: ['rules'],
+      commandsDir: 'commands',
+      pluginsDir: 'plugins/cache',
+      pluginManifests: ['plugin.json']
+    };
+    out(`# 保存到 ${agentsDDir()}/myharness.json，或运行 agentmesh agent add myharness --home=~/.myharness --auto`);
+    printJson(tpl);
+    return;
+  }
+  throw new Error('用法: agentmesh agent <list|discover|add|remove|template>');
 }
 
 function cmdSync(flags) {
@@ -340,6 +458,12 @@ function help() {
   agentmesh scan                         只读：查看探测到的 agent 与总库状态
   agentmesh status [--json]              总览
   agentmesh agents [--json]              列出适配器与探测结果
+  agentmesh agent list                   同 agents（含自定义 agent）
+  agentmesh agent discover [--json]      只读扫描：发现符合常见约定但未内置的自定义 harness
+  agentmesh agent add <id> --home=<dir> [--auto] [--skills=..] [--mcp=..] [--memory=..]
+                                         声明一个自定义 agent / harness（保存到 ~/.agentmesh/agents.d/）
+  agentmesh agent remove <id>            移除自定义 agent
+  agentmesh agent template               打印自定义 agent 配置模板
   agentmesh sync [--dry-run] [--json]    全量同步（导入 + 导出，写前备份）
   agentmesh conflicts [--pending]        列出冲突
   agentmesh resolve <id> --skip|--adapt  处理冲突：跳过不装 / 自动改写兼容
@@ -366,6 +490,8 @@ function main() {
       return cmdStatus(flags);
     case 'agents':
       return cmdAgents(flags);
+    case 'agent':
+      return cmdAgent(positional, flags);
     case 'sync':
       return cmdSync(flags);
     case 'conflicts':

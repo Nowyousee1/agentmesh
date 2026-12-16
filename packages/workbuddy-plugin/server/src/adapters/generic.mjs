@@ -73,39 +73,68 @@ function toGenericShape(raw, format) {
   return out;
 }
 
+/** Keys that describe the transport itself; other keys (disabled, timeout, autoApprove, anythingllm...) are user prefs. */
+const TRANSPORT_KEYS = ['command', 'args', 'env', 'cwd', 'url', 'httpUrl', 'headers', 'environment', 'type'];
+
+function mergeEntry(prev, shape) {
+  if (!prev || typeof prev !== 'object' || Array.isArray(prev)) return shape;
+  const extras = { ...prev };
+  for (const k of TRANSPORT_KEYS) delete extras[k];
+  return { ...extras, ...shape };
+}
+
+function cleanCandidates(list) {
+  return list
+    .map((h) => expand(h))
+    .filter((p) => p && !/%[A-Za-z_][A-Za-z0-9_]*%/.test(p) && !/\$\{[^}]+\}/.test(p));
+}
+
 /**
- * Generic adapter for agents whose config is JSON-based:
- *  - format 'mcpServers': { mcpServers: { name: {command,args,env} | {url,headers} } }
- *  - format 'gemini'    : { mcpServers: { name: {command,args,env} | {httpUrl,headers} } }
- *  - format 'opencode'  : { mcp: { name: {type:'local',command:[...],environment} | {type:'remote',url,headers} } }
+ * Generic adapter for agents whose config is file/dir based:
+ *  - mcp formats: 'mcpServers' | 'gemini' (httpUrl) | 'opencode' (mcp map) | 'zcode' (mcp.servers)
+ *  - optional skillsDir / commandsDir / pluginsDir (plugin cache)
+ *  - optional memoryFile (rendered digest) and memoryImportDirs (extra .md sections to import)
+ * Used by built-in JSON agents and by user-defined custom agents (~/.agentmesh/agents.d/*.json).
  */
 export function createGenericAdapter(desc, cfg) {
   const override = agentHomeOverride(cfg, desc.id);
-  let home = override;
-  if (!home) {
-    const candidates = desc.homes ?? [desc.home];
-    home = candidates.map((h) => expand(h)).find((h) => X.isDir(h)) ?? expand(candidates[0]);
-  }
+  const envHome = desc.envVar && process.env[desc.envVar] ? expand(process.env[desc.envVar]) : null;
+  const candidates = cleanCandidates(desc.homes ?? [desc.home]);
+  let home = envHome ?? override;
+  if (!home) home = candidates.find((h) => X.isDir(h)) ?? candidates[0] ?? expand(desc.home ?? '~/.agentmesh-unset');
   const detected = X.isDir(home);
-  const skillsDir = desc.skillsDir ? path.join(home, ...desc.skillsDir.split('/')) : null;
-  const memoryFile = desc.memoryFile ? path.join(home, ...desc.memoryFile.split('/')) : null;
+  const at = (rel) => (rel ? path.join(home, ...rel.split('/')) : null);
+  const skillsDir = at(desc.skillsDir);
+  const memoryFile = at(desc.memoryFile);
+  const memoryImportDirs = (desc.memoryImportDirs ?? []).map((d) => ({ rel: d, abs: at(d) }));
   const mcpCfg = desc.mcp ?? null;
-  const mcpPath = mcpCfg ? path.join(home, ...mcpCfg.file.split('/')) : null;
-  const commandsDir = desc.commandsDir ? path.join(home, ...desc.commandsDir.split('/')) : null;
-  const pluginsDir = desc.pluginsDir ? path.join(home, ...desc.pluginsDir.split('/')) : null;
+  const mcpPath = mcpCfg ? at(mcpCfg.file) : null;
+  const commandsDir = at(desc.commandsDir);
+  const pluginsDir = at(desc.pluginsDir);
   const format = mcpCfg?.format ?? 'mcpServers';
-  const key = mcpCfg?.key ?? (format === 'opencode' ? 'mcp' : 'mcpServers');
+  const key = format === 'opencode' ? 'mcp' : 'mcpServers';
+
+  function serversContainer(doc) {
+    if (format === 'zcode') {
+      doc.mcp = doc.mcp && typeof doc.mcp === 'object' ? doc.mcp : {};
+      doc.mcp.servers = doc.mcp.servers && typeof doc.mcp.servers === 'object' ? doc.mcp.servers : {};
+      return doc.mcp.servers;
+    }
+    doc[key] = doc[key] && typeof doc[key] === 'object' ? doc[key] : {};
+    return doc[key];
+  }
 
   return {
     id: desc.id,
     label: desc.label,
-    kind: 'generic',
+    kind: desc.custom ? 'custom' : 'generic',
+    custom: Boolean(desc.custom),
     home,
     detected,
     capabilities: {
       skills: Boolean(skillsDir),
       mcp: Boolean(mcpPath),
-      memory: Boolean(memoryFile),
+      memory: Boolean(memoryFile || memoryImportDirs.length),
       plugins: Boolean(pluginsDir),
       commands: Boolean(commandsDir),
       agents: false,
@@ -123,20 +152,35 @@ export function createGenericAdapter(desc, cfg) {
     readMcp() {
       if (!mcpPath) return { servers: {}, configPath: null };
       const doc = X.readJson(mcpPath, {}) ?? {};
+      const container = format === 'zcode' ? doc?.mcp?.servers ?? {} : doc?.[key] ?? {};
       const servers = {};
-      for (const [name, s] of Object.entries(doc[key] ?? {})) servers[name] = normalizeGenericServer(name, s, format);
+      for (const [name, s] of Object.entries(container)) servers[name] = normalizeGenericServer(name, s, format);
       return { servers, configPath: mcpPath };
     },
     writeMcp(writer, upserts) {
       if (!mcpPath) throw new Error(`${desc.id} 不支持写入 MCP 配置`);
       const doc = X.readJson(mcpPath, {}) ?? {};
-      doc[key] = doc[key] ?? {};
-      for (const raw of upserts) doc[key][raw.name] = toGenericShape(raw, format);
+      const container = serversContainer(doc);
+      for (const raw of upserts) {
+        container[raw.name] = mergeEntry(container[raw.name], toGenericShape(raw, format));
+      }
       writer.writeJson(mcpPath, doc);
     },
     memoryImportSources() {
-      if (!memoryFile || !X.isFile(memoryFile)) return [];
-      return [{ id: `${desc.id}:${desc.memoryFile}`, file: memoryFile, sections: readMarkdownSections(memoryFile) }];
+      const sources = [];
+      if (memoryFile && X.isFile(memoryFile)) {
+        sources.push({ id: `${desc.id}:${desc.memoryFile}`, file: memoryFile, sections: readMarkdownSections(memoryFile) });
+      }
+      for (const d of memoryImportDirs) {
+        if (!X.isDir(d.abs)) continue;
+        for (const f of X.listFiles(d.abs, (r) => r.endsWith('.md'))) {
+          const abs = path.join(d.abs, ...f.split('/'));
+          if (memoryFile && path.resolve(abs) === path.resolve(memoryFile)) continue; // avoid importing our own digest block twice
+          const sections = readMarkdownSections(abs);
+          if (sections.length) sources.push({ id: `${desc.id}:${d.rel}/${f}`, file: abs, sections });
+        }
+      }
+      return sources;
     },
     memoryTarget() {
       if (!memoryFile) return null;
@@ -207,5 +251,99 @@ export const GENERIC_AGENT_DESCRIPTORS = [
     memoryFile: 'QWEN.md',
     mcp: { file: 'settings.json', format: 'gemini' },
     commandsDir: 'commands'
+  },
+  /* ---------------------------- more built-in agents ---------------------------- */
+  {
+    id: 'trae',
+    label: 'TRAE',
+    envVar: 'TRAE_HOME',
+    homes: [
+      '%APPDATA%/Trae CN/User',
+      '%APPDATA%/Trae/User',
+      '~/Library/Application Support/Trae CN/User',
+      '~/Library/Application Support/Trae/User',
+      '~/.config/Trae CN/User',
+      '~/.config/Trae/User',
+      '~/.trae'
+    ],
+    mcp: { file: 'mcp.json', format: 'mcpServers' }
+  },
+  {
+    id: 'qoder',
+    label: 'Qoder',
+    envVar: 'QODER_HOME',
+    home: '~/.qoder',
+    skillsDir: 'skills',
+    commandsDir: 'commands',
+    mcp: { file: 'mcp.json', format: 'mcpServers' }
+  },
+  {
+    id: 'qoder-cn',
+    label: 'Qoder CN CLI',
+    envVar: 'QODER_CN_HOME',
+    home: '~/.qoder-cn',
+    memoryFile: 'AGENTS.md',
+    memoryImportDirs: ['rules']
+  },
+  {
+    id: 'zcode',
+    label: 'ZCode',
+    envVar: 'ZCODE_HOME',
+    home: '~/.zcode',
+    mcp: { file: 'cli/config.json', format: 'zcode' }
+  },
+  {
+    id: 'anythingllm',
+    label: 'AnythingLLM',
+    envVar: 'ANYTHINGLLM_HOME',
+    homes: [
+      '%APPDATA%/anythingllm-desktop/storage',
+      '~/Library/Application Support/anythingllm-desktop/storage',
+      '~/.config/anythingllm-desktop/storage',
+      '~/.anythingllm/storage'
+    ],
+    mcp: { file: 'plugins/anythingllm_mcp_servers.json', format: 'mcpServers' }
+  },
+  {
+    id: 'cline',
+    label: 'Cline',
+    envVar: 'CLINE_HOME',
+    homes: [
+      '~/.cline/data',
+      '%APPDATA%/Code/User/globalStorage/saoudrizwan.claude-dev',
+      '~/Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev',
+      '~/.config/Code/User/globalStorage/saoudrizwan.claude-dev',
+      '%APPDATA%/Code - Insiders/User/globalStorage/saoudrizwan.claude-dev'
+    ],
+    mcp: { file: 'settings/cline_mcp_settings.json', format: 'mcpServers' }
+  },
+  {
+    id: 'roo',
+    label: 'Roo Code',
+    envVar: 'ROO_HOME',
+    homes: [
+      '%APPDATA%/Code/User/globalStorage/rooveterinaryinc.roo-cline',
+      '~/Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline',
+      '~/.config/Code/User/globalStorage/rooveterinaryinc.roo-cline',
+      '%APPDATA%/Code - Insiders/User/globalStorage/rooveterinaryinc.roo-cline'
+    ],
+    mcp: { file: 'settings/cline_mcp_settings.json', format: 'mcpServers' }
+  },
+  {
+    id: 'kilo',
+    label: 'Kilo Code',
+    envVar: 'KILO_HOME',
+    home: '~/.kilocode',
+    mcp: { file: 'mcp.json', format: 'mcpServers' }
+  },
+  {
+    id: 'kiro',
+    label: 'Kiro',
+    envVar: 'KIRO_HOME',
+    home: '~/.kiro',
+    skillsDir: 'skills',
+    mcp: { file: 'settings/mcp.json', format: 'mcpServers' },
+    memoryFile: 'steering/agentmesh.md',
+    memoryImportDirs: ['steering']
   }
 ];

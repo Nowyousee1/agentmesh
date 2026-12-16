@@ -5,7 +5,7 @@
  * otherwise a placeholder is written and reported as missing.
  */
 
-const STRONG_SECRET_KEY_RE = /(token|secret|password|passwd|api[_-]?key|apikey|authorization|cookie|credential|private[_-]?key)/i;
+const STRONG_SECRET_KEY_RE = /(token|secret|password|passwd|passphrase|api[_-]?key|apikey|authorization|cookie|credential|private[_-]?key)|(^|[_-])(key|pass|pwd)($|[_-])/i;
 
 export function isSecretKey(key) {
   return STRONG_SECRET_KEY_RE.test(String(key ?? ''));

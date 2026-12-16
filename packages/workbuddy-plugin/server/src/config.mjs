@@ -61,7 +61,7 @@ export function defaultHubConfig() {
       backup: true,
       memoryBlockMaxChars: 6000,
       pluginBundleMaxBytes: 5 * 1024 * 1024,
-      priority: ['codex', 'workbuddy', 'dsh', 'claude', 'cursor', 'gemini', 'opencode', 'windsurf', 'qwen']
+      priority: ['codex', 'workbuddy', 'dsh', 'claude', 'cursor', 'gemini', 'opencode', 'windsurf', 'qwen', 'trae', 'qoder', 'qoder-cn', 'zcode', 'anythingllm', 'cline', 'roo', 'kilo', 'kiro']
     }
   };
 }

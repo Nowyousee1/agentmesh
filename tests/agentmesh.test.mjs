@@ -89,6 +89,8 @@ function run(home, args, extraEnv = {}) {
     CODEX_HOME: path.join(home, '.codex'),
     DSH_HOME: path.join(home, '.dsh'),
     CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+    APPDATA: path.join(home, 'AppData', 'Roaming'),
+    LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
     ...extraEnv
   };
   const res = spawnSync(process.execPath, [BIN, ...args], { env, encoding: 'utf8', timeout: 120000 });
@@ -316,7 +318,9 @@ test('MCP server: initialize, tools/list, auto-sync, mesh_status / mesh_memory_s
     WORKBUDDY_CONFIG_DIR: path.join(home, '.workbuddy-ai'),
     CODEX_HOME: path.join(home, '.codex'),
     DSH_HOME: path.join(home, '.dsh'),
-    CLAUDE_CONFIG_DIR: path.join(home, '.claude')
+    CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+    APPDATA: path.join(home, 'AppData', 'Roaming'),
+    LOCALAPPDATA: path.join(home, 'AppData', 'Local')
   };
   const input = [
     JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', clientInfo: { name: 'test', version: '1' } } }),
@@ -441,4 +445,127 @@ test('DSH read-only MCP conflict: adapt merges into hub + manual export, never w
   assert.ok(exported, JSON.stringify(conn.connections.map((c) => c.name)));
   assert.deepEqual(exported.args, ['hub-v2.js']);
   assert.equal(JSON.parse(run(home, ['conflicts', '--json']).stdout).filter((c) => c.status === 'pending').length, 0);
+});
+
+test('more built-in agents: TRAE / Qoder / ZCode / AnythingLLM / Kiro / Cline sync without oscillation', () => {
+  const home = mkFixture();
+  const w = (rel, content) => {
+    const p = path.join(home, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, typeof content === 'string' ? content : JSON.stringify(content, null, 2), 'utf8');
+  };
+  // TRAE (Windows AppData user-level mcp.json, with a secret env)
+  w('AppData/Roaming/Trae CN/User/mcp.json', {
+    mcpServers: { traemcp: { command: 'node', args: ['trae.js'], env: { TRAE_KEY: 'trae-secret-1234567890' } } }
+  });
+  // Qoder (skills + commands + mcp.json)
+  w('.qoder/skills/qoderskill/SKILL.md', '---\nname: qoderskill\ndescription: "Qoder skill"\n---\n\nQoder body.\n');
+  w('.qoder/commands/qcmd.md', '# Q command\n\nRun qcmd.\n');
+  w('.qoder/mcp.json', { mcpServers: { qodermcp: { command: 'npx', args: ['qoder-mcp'] } } });
+  // ZCode (nested mcp.servers + unrelated config keys that must survive)
+  w('.zcode/cli/config.json', { theme: 'dark', mcp: { servers: { zcodemcp: { command: 'node', args: ['z.js'] } } } });
+  // AnythingLLM (desktop storage plugins, entry carries app-specific metadata)
+  w('AppData/Roaming/anythingllm-desktop/storage/plugins/anythingllm_mcp_servers.json', {
+    mcpServers: { llmmcp: { command: 'node', args: ['llm.js'], anythingllm: { autoStart: false } } }
+  });
+  // Kiro (skills + settings/mcp.json + steering memory)
+  w('.kiro/skills/kiroskill/SKILL.md', '---\nname: kiroskill\ndescription: "Kiro skill"\n---\n\nKiro body.\n');
+  w('.kiro/settings/mcp.json', { mcpServers: { kiromcp: { command: 'node', args: ['k.js'] } } });
+  w('.kiro/steering/tech.md', '# Tech\n\n## Kiro steering rule\n\nAlways use Kiro style conventions.\n');
+  // Cline (new shared ~/.cline/data settings with a local disabled flag)
+  w('.cline/data/settings/cline_mcp_settings.json', { mcpServers: { clinemcp: { command: 'node', args: ['c.js'], disabled: false, timeout: 60 } } });
+
+  const r = run(home, ['sync', '--json']);
+  assert.equal(r.code, 0, r.stderr);
+  const summary = JSON.parse(r.stdout).summary;
+  for (const id of ['trae', 'qoder', 'zcode', 'anythingllm', 'kiro', 'cline']) {
+    assert.ok(summary.agents.includes(id), `agent ${id} not active: ${JSON.stringify(summary.agents)}`);
+  }
+  const hub = path.join(home, '.agentmesh');
+  const serversRaw = fs.readFileSync(path.join(hub, 'mcp', 'servers.json'), 'utf8');
+  for (const s of ['traemcp', 'qodermcp', 'zcodemcp', 'llmmcp', 'kiromcp', 'clinemcp']) assert.ok(serversRaw.includes(`"${s}"`), `hub missing ${s}`);
+  assert.equal(serversRaw.includes('trae-secret-1234567890'), false);
+  // ZCode nested config: unrelated key preserved, exported servers live under mcp.servers
+  const zcode = readJson(path.join(home, '.zcode', 'cli', 'config.json'));
+  assert.equal(zcode.theme, 'dark');
+  assert.ok(zcode.mcp.servers.zcodemcp && zcode.mcp.servers.shared, JSON.stringify(Object.keys(zcode.mcp.servers)));
+  // AnythingLLM keeps app-specific metadata on entries
+  const llm = readJson(path.join(home, 'AppData', 'Roaming', 'anythingllm-desktop', 'storage', 'plugins', 'anythingllm_mcp_servers.json'));
+  assert.deepEqual(llm.mcpServers.llmmcp.anythingllm, { autoStart: false });
+  assert.ok(llm.mcpServers.shared);
+  // Cline keeps its local prefs
+  const cline = readJson(path.join(home, '.cline', 'data', 'settings', 'cline_mcp_settings.json'));
+  assert.equal(cline.mcpServers.clinemcp.timeout, 60);
+  assert.ok(cline.mcpServers.shared);
+  // Skills / commands exported into Qoder & Kiro
+  assert.ok(fs.existsSync(path.join(home, '.qoder', 'skills', 'beta', 'SKILL.md')));
+  assert.ok(fs.existsSync(path.join(home, '.kiro', 'skills', 'beta', 'SKILL.md')));
+  assert.ok(fs.existsSync(path.join(home, '.qoder', 'commands', 'deploy.md')));
+  // Kiro steering: imported into hub memory and receives a managed digest file
+  const records = fs.readdirSync(path.join(hub, 'memory', 'records')).map((f) => fs.readFileSync(path.join(hub, 'memory', 'records', f), 'utf8'));
+  assert.ok(records.some((t) => t.includes('Kiro steering rule')), 'kiro steering section not imported');
+  const kiroDigest = fs.readFileSync(path.join(home, '.kiro', 'steering', 'agentmesh.md'), 'utf8');
+  assert.ok(kiroDigest.includes('agentmesh:memory:start') && kiroDigest.includes('Rule three'));
+  // Idempotent
+  const r2 = run(home, ['sync', '--json']);
+  assert.equal(r2.code, 0, r2.stderr);
+  const s2 = JSON.parse(r2.stdout).summary;
+  assert.equal(s2.changes, 0, JSON.stringify(s2));
+  assert.equal(s2.conflicts, 0, JSON.stringify(s2));
+});
+
+test('custom harness: discover → agent add --auto → sync shares skills/MCP/memory', () => {
+  const home = mkFixture();
+  const w = (rel, content) => {
+    const p = path.join(home, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, typeof content === 'string' ? content : JSON.stringify(content, null, 2), 'utf8');
+  };
+  w('.myharness/skills/customskill/SKILL.md', '---\nname: customskill\ndescription: "Custom harness skill"\n---\n\nCustom harness body.\n');
+  w('.myharness/mcp.json', { mcpServers: { custommcp: { command: 'node', args: ['custom.js'] } } });
+  w('.myharness/AGENTS.md', '# My Harness\n\n## Custom harness rule\n\nKeep the custom harness tidy.\n');
+
+  // Read-only discovery finds the convention-following harness
+  const disc = run(home, ['agent', 'discover', '--json']);
+  assert.equal(disc.code, 0, disc.stderr);
+  const cands = JSON.parse(disc.stdout);
+  const cand = cands.find((c) => c.id === 'myharness');
+  assert.ok(cand, JSON.stringify(cands.map((c) => c.id)));
+  assert.equal(cand.hints.skillsDir, 'skills');
+  assert.equal(cand.hints.mcp.file, 'mcp.json');
+  assert.equal(cand.hints.memoryFile, 'AGENTS.md');
+
+  // Declare it (writes only ~/.agentmesh/agents.d/<id>.json)
+  const add = run(home, ['agent', 'add', 'myharness', '--home=~/.myharness', '--auto', '--json']);
+  assert.equal(add.code, 0, add.stderr);
+  assert.ok(fs.existsSync(path.join(home, '.agentmesh', 'agents.d', 'myharness.json')));
+  const agents = JSON.parse(run(home, ['agents', '--json']).stdout);
+  const mine = agents.find((a) => a.id === 'myharness');
+  assert.ok(mine && mine.detected && mine.kind === 'custom', JSON.stringify(mine));
+  assert.equal(mine.capabilities.skills && mine.capabilities.mcp && mine.capabilities.memory, true);
+
+  // Sync: adopt from custom harness and render shared content back into it
+  const r = run(home, ['sync', '--json']);
+  assert.equal(r.code, 0, r.stderr);
+  const hub = path.join(home, '.agentmesh');
+  assert.ok(fs.existsSync(path.join(hub, 'skills', 'customskill', 'content', 'SKILL.md')));
+  assert.ok(readJson(path.join(hub, 'mcp', 'servers.json')).servers.custommcp);
+  assert.ok(fs.existsSync(path.join(home, '.myharness', 'skills', 'beta', 'SKILL.md')));
+  const myMcp = readJson(path.join(home, '.myharness', 'mcp.json'));
+  assert.ok(myMcp.mcpServers.custommcp && myMcp.mcpServers.shared);
+  const myAgents = fs.readFileSync(path.join(home, '.myharness', 'AGENTS.md'), 'utf8');
+  assert.ok(myAgents.includes('agentmesh:memory:start') && myAgents.includes('Rule three'));
+  const records = fs.readdirSync(path.join(hub, 'memory', 'records')).map((f) => fs.readFileSync(path.join(hub, 'memory', 'records', f), 'utf8'));
+  assert.ok(records.some((t) => t.includes('Custom harness rule')));
+
+  const r2 = run(home, ['sync', '--json']);
+  assert.equal(r2.code, 0, r2.stderr);
+  assert.equal(JSON.parse(r2.stdout).summary.changes, 0, JSON.stringify(JSON.parse(r2.stdout).summary));
+
+  // Remove custom agent
+  const rm = run(home, ['agent', 'remove', 'myharness', '--json']);
+  assert.equal(rm.code, 0, rm.stderr);
+  assert.equal(fs.existsSync(path.join(home, '.agentmesh', 'agents.d', 'myharness.json')), false);
+  const after = JSON.parse(run(home, ['agents', '--json']).stdout);
+  assert.equal(after.some((a) => a.id === 'myharness'), false);
 });
