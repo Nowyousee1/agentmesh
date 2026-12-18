@@ -1,3 +1,4 @@
+import { transaction } from './transaction.mjs';
 import path from 'node:path';
 import * as X from './fsx.mjs';
 import { hubPaths, loadHub, initHub, defaultHubConfig, isInitialized } from './config.mjs';
@@ -7,7 +8,7 @@ import { activeAdapters, createAdapters, sortByPriority } from './registry.mjs';
 import { nowIso, sha256 } from './util.mjs';
 import { importSkills, exportSkills, adaptSkillConflict, listHubSkills } from './skills.mjs';
 import { importMcp, exportMcp, adaptMcpConflict, loadServersDoc } from './mcpsync.mjs';
-import { importMemory, exportMemory, loadRecords, buildIndex, adaptMemoryConflict, saveRecord } from './memory.mjs';
+import { importMemory, exportMemory, loadRecords, buildIndex, adaptMemoryConflict } from './memory.mjs';
 import { importCommands, exportCommands, importAgents, exportAgents, snapshotHooks } from './assets.mjs';
 import { scanPlugins, bundlePortablePlugins, listBundles } from './plugins.mjs';
 
@@ -53,12 +54,18 @@ export function createContext({ cfg, dryRun = false, syncTs = String(Date.now())
     writers: new Map()
   };
   for (const a of adapters) {
+    if (a.direction === 'pull') continue;
     ctx.writers.set(a.id, new Writer({ agentId: a.id, syncTs, report, backup: cfg.policy?.backup !== false, dryRun }));
   }
   return ctx;
 }
 
 export function runSync({ dryRun = false } = {}) {
+  if (dryRun) return syncImpl(true, String(Date.now()));
+  return transaction('sync', id => syncImpl(false, id));
+}
+
+function syncImpl(dryRun, syncTs) {
   let cfg;
   if (dryRun) {
     // Preview only: never create or modify the hub directory.
@@ -67,7 +74,6 @@ export function runSync({ dryRun = false } = {}) {
     initHub();
     cfg = loadHub();
   }
-  const syncTs = String(Date.now());
   const ctx = createContext({ cfg, dryRun, syncTs });
   ctx.report.agents = ctx.adapters.map((a) => ({ id: a.id, label: a.label, kind: a.kind, home: a.home, direction: a.direction }));
 
@@ -78,8 +84,11 @@ export function runSync({ dryRun = false } = {}) {
   importCommands(ctx);
   importAgents(ctx);
 
-  exportSkills(ctx);
+  // MCP has a format-specific readback step, so apply it before deferred file writes.
   exportMcp(ctx);
+  const plan = [];
+  for (const writer of ctx.writers.values()) writer.queue = plan;
+  exportSkills(ctx);
   exportMemory(ctx);
   exportCommands(ctx);
   exportAgents(ctx);
@@ -95,9 +104,13 @@ export function runSync({ dryRun = false } = {}) {
     .map((c) => ({ id: c.id, kind: c.kind, name: c.name, detail: c.detail }));
 
   if (!dryRun) {
+    const writeErrors = ctx.report.errors.filter(e => /write|verify/i.test(e.phase));
+    if (writeErrors.length) throw new Error('Sync write failed: ' + writeErrors.map(e => e.agent + '/' + e.phase).join(', '));
+    for (const apply of plan) apply();
     buildIndex(ctx.paths);
     ctx.report.finishedAt = nowIso();
     ctx.state.lastSyncAt = ctx.report.finishedAt;
+    if (!ctx.report.errors.length) ctx.state.lastSuccessAt = ctx.report.finishedAt;
     saveState(ctx.state);
     saveConflicts(ctx.conflictsDoc);
     const summary = summarizeReport(ctx.report);
@@ -107,7 +120,7 @@ export function runSync({ dryRun = false } = {}) {
       syncTs,
       agents: ctx.adapters.map((a) => a.id),
       summary,
-      changes: ctx.report.changes.length
+      changes: ctx.report.changeCount
     });
     return { report: ctx.report, summary };
   }
@@ -118,6 +131,7 @@ export function runSync({ dryRun = false } = {}) {
 export function summarizeReport(report) {
   const count = (arr) => arr.length;
   return {
+    syncTs: report.syncTs,
     dryRun: report.dryRun,
     agents: report.agents.map((a) => a.id),
     imported: {
@@ -185,10 +199,14 @@ function adaptGenericConflict(ctx, conflict) {
  * strategy 'adapt' → 自动改写兼容：merge/adapt into one canonical version and propagate.
  */
 export function resolveConflict(id, strategy) {
+  return transaction('resolve', syncTs => resolveImpl(id, strategy, syncTs));
+}
+
+function resolveImpl(id, strategy, syncTs) {
   if (!['skip', 'adapt'].includes(strategy)) throw new Error(`未知处理方式: ${strategy}（可选 skip | adapt）`);
   initHub();
   const cfg = loadHub();
-  const ctx = createContext({ cfg, dryRun: false, syncTs: String(Date.now()) });
+  const ctx = createContext({ cfg, dryRun: false, syncTs });
   const conflict = findConflictById(ctx.conflictsDoc, id);
   if (!conflict) throw new Error(`没有这个冲突: ${id}`);
   const conflictKey = conflict.id ?? id;
@@ -203,15 +221,22 @@ export function resolveConflict(id, strategy) {
     return { id: conflictKey, status: 'skipped' };
   }
   const agentId = conflict.agent ?? Object.keys(conflict.agents ?? {})[0];
+  const target = ctx.adapters.find(a => a.id === agentId);
+  const loomMemory = conflict.kind === 'memory' && agentId === 'agentloom';
+  if ((!target && !loomMemory) || (target?.direction === 'pull' && !['skill','memory','mcp'].includes(conflict.kind))) {
+    return { id, status: 'pending', reason: 'Target unavailable or read-only' };
+  }
   let detail = null;
   if (conflict.kind === 'skill') detail = adaptSkillConflict(ctx, conflict.name, agentId);
   else if (conflict.kind === 'mcp') detail = adaptMcpConflict(ctx, conflict.name, agentId);
   else if (conflict.kind === 'memory') {
     detail = adaptMemoryConflict(ctx, conflict.name, agentId);
-    const rec = ctx.records.find((r) => r.id === conflict.name);
-    if (rec) saveRecord(ctx.paths, rec);
   } else {
     detail = adaptGenericConflict(ctx, conflict);
+  }
+  if (!detail || detail.pending) {
+    saveConflicts(ctx.conflictsDoc);
+    return { id, status: 'pending', detail };
   }
   conflict.status = 'adapted';
   conflict.resolvedAt = nowIso();
@@ -261,6 +286,9 @@ export function collectStatus() {
     hub: paths.root,
     initialized,
     lastSyncAt: state.lastSyncAt,
+    lastSuccessAt: state.lastSuccessAt ?? null,
+    failedAgents: [...new Set((lastReport?.errors ?? []).map(e => e.agent).filter(Boolean))],
+    triggers: ['sync', 'MCP startup unless AGENTMESH_MCP_AUTOSYNC=0', 'explicit tool calls'],
     agents,
     hubCounts: {
       skills: hubSkills,

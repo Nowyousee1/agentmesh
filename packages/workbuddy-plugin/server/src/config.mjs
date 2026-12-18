@@ -72,7 +72,7 @@ export function isInitialized() {
 
 export function loadHub() {
   const p = hubPaths().hubJson;
-  const raw = X.readJson(p, null);
+  const raw = X.readConfigJson(p, null);
   if (!raw) throw new Error(`agentmesh 尚未初始化：${p} 不存在（先运行 agentmesh init）`);
   raw.agents = raw.agents ?? {};
   raw.policy = { ...defaultHubConfig().policy, ...(raw.policy ?? {}) };

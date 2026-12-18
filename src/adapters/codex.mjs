@@ -10,7 +10,7 @@ import {
   readMarkdownAgent,
   renderMarkdownAgent
 } from './common.mjs';
-import { parseCodexMcpServers, upsertCodexMcpServer, parseCodexAgentToml, renderCodexAgentToml } from '../toml.mjs';
+import { parseCodexMcpServers, upsertCodexMcpServer, renderCodexMcpBlock, parseCodexAgentToml, renderCodexAgentToml } from '../toml.mjs';
 
 export function createCodexAdapter(cfg) {
   const home = agentHomeOverride(cfg, 'codex') ?? expand(process.env.CODEX_HOME || '~/.codex');
@@ -26,6 +26,8 @@ export function createCodexAdapter(cfg) {
     detected,
     capabilities: { skills: true, mcp: true, memory: true, plugins: true, commands: true, agents: true, hooks: true },
     mcpMode: 'rw',
+    canWriteDisabledMcp: true,
+    projectMcp(raw) { return parseCodexMcpServers(renderCodexMcpBlock(raw))[raw.name]; },
     skillsDir,
     configPath,
     readSkills() {

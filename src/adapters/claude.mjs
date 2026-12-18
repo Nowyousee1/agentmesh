@@ -11,6 +11,13 @@ import {
   renderMarkdownAgent
 } from './common.mjs';
 
+function serverMap(doc) {
+  const value = doc.mcpServers;
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid MCP configuration object at mcpServers');
+  return value;
+}
+
 function normalizeClaudeServer(name, s) {
   if (s.url) {
     return {
@@ -59,6 +66,7 @@ export function createClaudeAdapter(cfg) {
     detected,
     capabilities: { skills: true, mcp: true, memory: true, plugins: true, commands: true, agents: true, hooks: true },
     mcpMode: 'rw',
+    projectMcp(raw) { return normalizeClaudeServer(raw.name, toClaudeShape(raw)); },
     skillsDir,
     claudeJsonPath,
     readSkills() {
@@ -68,15 +76,22 @@ export function createClaudeAdapter(cfg) {
       return pluginSkillNamesFromCache(path.join(home, 'plugins', 'cache'));
     },
     readMcp() {
-      const doc = X.readJson(claudeJsonPath, null);
+      const doc = X.readConfigJson(claudeJsonPath, {});
       const servers = {};
-      for (const [name, s] of Object.entries(doc?.mcpServers ?? {})) servers[name] = normalizeClaudeServer(name, s);
+      for (const [name, s] of Object.entries(serverMap(doc))) {
+        if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('Invalid MCP server configuration');
+        servers[name] = normalizeClaudeServer(name, s);
+      }
       return { servers, configPath: claudeJsonPath };
     },
     writeMcp(writer, upserts) {
-      const doc = X.readJson(claudeJsonPath, {}) ?? {};
-      doc.mcpServers = doc.mcpServers ?? {};
-      for (const raw of upserts) doc.mcpServers[raw.name] = toClaudeShape(raw);
+      const doc = X.readConfigJson(claudeJsonPath, {});
+      doc.mcpServers = serverMap(doc);
+      for (const raw of upserts) {
+        const prev = { ...(doc.mcpServers[raw.name] ?? {}) };
+        for (const key of ['type', 'command', 'args', 'env', 'cwd', 'url', 'headers']) delete prev[key];
+        doc.mcpServers[raw.name] = { ...prev, ...toClaudeShape(raw) };
+      }
       writer.writeJson(claudeJsonPath, doc);
     },
     memoryImportSources() {

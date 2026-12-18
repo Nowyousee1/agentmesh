@@ -1,6 +1,6 @@
+import { transaction } from './transaction.mjs';
 import readline from 'node:readline';
 import path from 'node:path';
-import * as X from './fsx.mjs';
 import { hubPaths, loadHub, initHub } from './config.mjs';
 import { collectStatus, runSync, listConflicts, resolveConflict } from './sync.mjs';
 import { listHubSkills } from './skills.mjs';
@@ -8,7 +8,7 @@ import { loadRecords, searchRecords, addUserMemory, buildIndex } from './memory.
 import { truncate } from './util.mjs';
 import { readTextIfExists } from './adapters/common.mjs';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.1';
 
 function textResult(text) {
   return { content: [{ type: 'text', text: typeof text === 'string' ? text : JSON.stringify(text, null, 2) }] };
@@ -154,14 +154,15 @@ function handleTool(name, args = {}) {
         entries: recs.slice(0, limit).map((r) => ({ id: r.id, title: r.title, kind: r.kind, sources: r.sources, updated: r.updated }))
       });
     }
-    case 'mesh_memory_add': {
+    case 'mesh_memory_add': return transaction('memory add', () => {
+      initHub();
       const cfg = loadHub();
       const ctx = { paths, cfg, dryRun: false, records: loadRecords(paths) };
       const res = addUserMemory(ctx, { title: args.title, body: args.body, kind: args.kind, scope: args.scope, tags: args.tags });
       buildIndex(paths);
       runSync({ dryRun: false });
       return textResult(res);
-    }
+    });
     default:
       throw new Error(`未知工具: ${name}`);
   }
@@ -173,7 +174,6 @@ export function startMcpServer({ autoSync = true, version = VERSION } = {}) {
     startupSync = new Promise((resolve) => {
       setImmediate(() => {
         try {
-          if (!X.isFile(hubPaths().hubJson)) initHub();
           const { summary } = runSync({ dryRun: false });
           resolve({ ok: true, summary });
         } catch (err) {
@@ -225,8 +225,12 @@ export function startMcpServer({ autoSync = true, version = VERSION } = {}) {
       if (method === 'tools/call') {
         const toolName = params?.name;
         const args = params?.arguments ?? {};
-        if (toolName === 'mesh_sync' || toolName === 'mesh_status') await startupSync;
+        const startup = await startupSync;
         const result = handleTool(toolName, args);
+        if (toolName === 'mesh_status' && !startup.ok) {
+          const status = JSON.parse(result.content[0].text);
+          result.content[0].text = JSON.stringify({ ...status, startupError: startup.error });
+        }
         send({ jsonrpc: '2.0', id, result });
         return;
       }

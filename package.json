@@ -1,6 +1,6 @@
 {
   "name": "agentmesh",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "description": "One shared hub for skills, MCP servers, memory and plugins across every AI coding agent on your machine.",
   "keywords": [
@@ -41,7 +41,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test tests/agentmesh.test.mjs",
+    "test": "node --test",
     "build:plugin": "node scripts/build-workbuddy-plugin.mjs",
     "sync": "node bin/agentmesh.mjs sync",
     "status": "node bin/agentmesh.mjs status"

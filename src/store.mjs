@@ -2,14 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as X from './fsx.mjs';
 import { hubPaths, homeDir } from './config.mjs';
-import { sha256, nowIso } from './util.mjs';
+import { nowIso } from './util.mjs';
 
 export const MEM_START = '<!-- agentmesh:memory:start -->';
 export const MEM_END = '<!-- agentmesh:memory:end -->';
 
 export function loadState() {
   const p = hubPaths().state;
-  const st = X.readJson(p, null) ?? {};
+  const st = X.readConfigJson(p, null) ?? {};
   st.version = 1;
   st.lastSyncAt = st.lastSyncAt ?? null;
   st.managed = st.managed ?? {};
@@ -28,7 +28,7 @@ export function saveState(state) {
 
 export function loadConflicts() {
   const p = hubPaths().conflicts;
-  const doc = X.readJson(p, null) ?? { version: 1, conflicts: {} };
+  const doc = X.readConfigJson(p, null) ?? { version: 1, conflicts: {} };
   doc.version = 1;
   doc.conflicts = doc.conflicts ?? {};
   return doc;
@@ -96,56 +96,49 @@ export class Writer {
     const dst = this.backupPathFor(absPath);
     if (!X.isFile(dst)) {
       X.ensureDir(path.dirname(dst));
-      fs.copyFileSync(absPath, dst);
+      fs.copyFileSync(absPath, dst, fs.constants.COPYFILE_EXCL);
+      if (process.platform !== 'win32') fs.chmodSync(dst, 0o600);
     }
     return dst;
   }
 
-  /** Write a text file; returns { changed, backup }. In dry-run mode only reports what would change. */
-  writeText(absPath, content) {
-    const before = X.isFile(absPath) ? X.readText(absPath) : null;
-    if (before === content) return { changed: false, backup: null };
+  // The same operations drive preview and execution. Recheck before applying a
+  // deferred write so an editor change made during planning is never overwritten.
+  plan(absPath, content, mode) {
+    const before = X.isFile(absPath) ? X.sha256File(absPath) : null;
+    const after = content === null ? null : X.sha256(content);
+    if (before === after) return { changed: false, backup: null };
+    const entry = {
+      agent: this.agentId, path: absPath, before, after, backup: null,
+      action: before === null ? 'create' : after === null ? 'delete' : 'update'
+    };
+    this.recordChange(entry);
     if (this.dryRun) {
-      this.recordChange({ agent: this.agentId, path: absPath, action: before === null ? 'create' : 'update', before: before === null ? null : sha256(before), after: sha256(content), backup: null, dryRun: true });
+      entry.dryRun = true;
       return { changed: true, backup: null, dryRun: true };
     }
-    const backup = before === null ? null : this.backupFile(absPath);
-    X.writeText(absPath, content);
-    this.recordChange({
-      agent: this.agentId,
-      path: absPath,
-      action: before === null ? 'create' : 'update',
-      before: before === null ? null : sha256(before),
-      after: sha256(content),
-      backup
-    });
-    return { changed: true, backup };
+    const apply = () => {
+      const current = X.isFile(absPath) ? X.sha256File(absPath) : null;
+      if (current !== before) throw new Error('Changed during sync: ' + absPath);
+      if (before !== null) entry.backup = this.backupFile(absPath);
+      if (content === null) X.removeFile(absPath);
+      else X.writeText(absPath, content, mode);
+    };
+    if (this.queue) this.queue.push(apply);
+    else apply();
+    return { changed: true, backup: entry.backup };
+  }
+
+  writeText(absPath, content) {
+    return this.plan(absPath, content);
   }
 
   writeJson(absPath, obj) {
     return this.writeText(absPath, JSON.stringify(obj, null, 2) + '\n');
   }
 
-  /** Write binary content (skills may carry png/zip assets). */
-  writeBuffer(absPath, buffer) {
-    const before = X.isFile(absPath) ? fs.readFileSync(absPath) : null;
-    if (before && Buffer.compare(before, buffer) === 0) return { changed: false, backup: null };
-    if (this.dryRun) {
-      this.recordChange({ agent: this.agentId, path: absPath, action: before === null ? 'create' : 'update', before: before === null ? null : sha256(before), after: sha256(buffer), backup: null, dryRun: true });
-      return { changed: true, backup: null, dryRun: true };
-    }
-    const backup = before === null ? null : this.backupFile(absPath);
-    X.ensureDir(path.dirname(absPath));
-    fs.writeFileSync(absPath, buffer);
-    this.recordChange({
-      agent: this.agentId,
-      path: absPath,
-      action: before === null ? 'create' : 'update',
-      before: before === null ? null : sha256(before),
-      after: sha256(buffer),
-      backup
-    });
-    return { changed: true, backup };
+  writeBuffer(absPath, buffer, mode) {
+    return this.plan(absPath, buffer, mode);
   }
 
   /** Mirror a directory tree into absDir using managed writes (backs up changed files, removes stale ones). */
@@ -155,7 +148,7 @@ export class Writer {
     for (const rel of srcFiles) {
       const from = path.join(srcDir, ...rel.split('/'));
       const to = path.join(absDir, ...rel.split('/'));
-      this.writeBuffer(to, fs.readFileSync(from));
+      this.writeBuffer(to, fs.readFileSync(from), fs.statSync(from).mode);
     }
     if (X.isDir(absDir)) {
       for (const rel of X.listFiles(absDir)) {
@@ -165,25 +158,10 @@ export class Writer {
   }
 
   removeFile(absPath) {
-    if (!X.isFile(absPath)) return { changed: false, backup: null };
-    const before = X.readText(absPath);
-    if (this.dryRun) {
-      this.recordChange({ agent: this.agentId, path: absPath, action: 'delete', before: sha256(before), after: null, backup: null, dryRun: true });
-      return { changed: true, backup: null, dryRun: true };
-    }
-    const backup = this.backupFile(absPath);
-    fs.rmSync(absPath, { force: true });
-    this.recordChange({
-      agent: this.agentId,
-      path: absPath,
-      action: 'delete',
-      before: sha256(before),
-      after: null,
-      backup
-    });
-    return { changed: true, backup };
+    return this.plan(absPath, null);
   }
 }
+
 
 /**
  * Insert or replace a marker-delimited block in a markdown file.

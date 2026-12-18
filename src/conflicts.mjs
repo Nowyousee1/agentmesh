@@ -20,7 +20,15 @@ export function recordConflict(ctx, { kind, name, agent, hashes, detail, agents 
   // (e.g. another agent's copy was adapted) an existing skip/adapt for this unchanged copy still holds.
   const fingerprint = sha256(stableStringify({ agent: agentId, agents: agentHashes }));
   const prev = ctx.conflictsDoc.conflicts[id];
-  if (prev && prev.fingerprint === fingerprint) return prev;
+  if (prev && prev.fingerprint === fingerprint && prev.status !== 'converged') {
+    // Refresh pending source versions as the hub may have advanced since discovery.
+    // Explicit skip/adapt decisions remain bound to the unchanged incoming copy.
+    if (prev.status === 'pending') {
+      prev.hashes = hashes;
+      prev.detail = detail;
+    }
+    return prev;
+  }
   const entry = {
     id,
     kind,
@@ -39,6 +47,16 @@ export function recordConflict(ctx, { kind, name, agent, hashes, detail, agents 
     ctx.report.conflicts.push({ id, kind, name, agent: agentId, detail });
   }
   return entry;
+}
+
+/** Close historical conflicts only after the two current copies compare equal. */
+export function reconcileConflict(ctx, kind, name, agentId, hash) {
+  const entry = getConflict(ctx, kind, name, agentId);
+  if (!entry || entry.status === 'converged') return;
+  entry.status = 'converged';
+  entry.hashes = { hub: hash, [agentId]: hash };
+  entry.agents = { [agentId]: hash };
+  entry.resolvedAt = nowIso();
 }
 
 export function getConflict(ctx, kind, name, agentId) {

@@ -8,7 +8,7 @@
 
 Give every AI coding agent on your machine — Codex, WorkBuddy, Claude Code, DeepSeek Harness (DSH), plus Cursor, Gemini CLI, OpenCode, Windsurf and Qwen Code — **one shared set of skills, MCP definitions, memory, plugins, commands and subagents**.
 
-The typical story: you have been using Codex for months and it is full of skills, MCP servers and memories. Then you install WorkBuddy, which starts completely empty. Install the agentmesh plugin in WorkBuddy and it scans every local agent, pulls everything from Codex into the hub at `~/.agentmesh`, and renders it into WorkBuddy. From then on, add or edit something in any agent and the others follow automatically.
+The typical story: you have been using Codex for months and it is full of skills, MCP servers and memories. Then you install WorkBuddy, which starts completely empty. Install the agentmesh plugin in WorkBuddy and it scans every local agent, pulls everything from Codex into the hub at `~/.agentmesh`, and renders it into WorkBuddy. Later edits propagate at the next sync. The MCP server syncs once on startup by default. Run `agentmesh sync` for immediate updates. There is no continuous file watcher.
 
 > Compared with the author's earlier [agentloom](https://github.com/Nowyousee1): agentloom is a point-to-point bridge between Codex and DSH; agentmesh is a **multi-agent, single-source-of-truth hub with two-way flow**, and ships a native WorkBuddy plugin package plus MCP tools.
 
@@ -17,7 +17,7 @@ The typical story: you have been using Codex for months and it is full of skills
 | Category | Details | Where it is written |
 | --- | --- | --- |
 | Skills | `SKILL.md` plus resource files, mirrored as whole directories | Each agent's `skills/` |
-| MCP definitions | stdio / http / sse servers; **secrets are kept as placeholder references and never copied across agents** | Codex `config.toml`, WorkBuddy `mcp.json`, Claude `.claude.json`, etc.; DSH is read-only — exports `exports/dsh/connections.json` for manual import |
+| MCP definitions | stdio / http / sse servers; recognized credentials use placeholder references | Codex `config.toml`, WorkBuddy `mcp.json`, Claude `.claude.json`, etc.; DSH is read-only — exports `exports/dsh/connections.json` for manual import |
 | Memory | One file per memory at `memory/records/<id>.md`; imported per section from each agent's `AGENTS.md` / `CLAUDE.md` / `MEMORY.md` / `GEMINI.md` etc. | Rendered as a marker block `<!-- agentmesh:memory:start/end -->` (WorkBuddy uses pointer mode so its user memory stays compact) |
 | Plugins | Inventory at `plugins/index.json` + portable plugin bundles (skills/MCP only, no binaries, ≤ 5 MB) | `plugin export <name> --to=workbuddy\|codex\|claude` builds a package in that agent's layout |
 | Commands / Subagents | Prompt / command / subagent definitions from each agent | Synced to agents that support the capability |
@@ -143,18 +143,32 @@ agentmesh resolve skill:pcb@workbuddy --skip
 agentmesh resolve skill:pcb@workbuddy --adapt
 ```
 
-### Secret policy
+### Verify and recover a sync
 
-- The hub at `mcp/servers.json` **never stores plaintext secrets**: detected secret keys/values are rewritten as `${env:NAME}` placeholders.
-- When rendering to an agent: if that agent already has its own secret value, it is kept; otherwise the placeholder is written and reported under `missingSecrets`.
-- Secrets never travel from one agent to another.
+Run the installed CLI or substitute `node bin/agentmesh.mjs` from a checkout.
 
-### Backups and safe writes
+~~~sh
+agentmesh doctor --json
+agentmesh sync --dry-run --json --with-report
+agentmesh sync --json
+agentmesh history
+agentmesh diff <id>
+agentmesh rollback <id>
+~~~
 
-- Every write backs up the original file to `~/.agentmesh/backups/<syncTs>/<agentId>/<relative-path>` first, then writes atomically (temp file + rename).
-- Only agentmesh-managed content is modified (skill directories, managed MCP servers in config files, memory marker blocks, etc.); your full config files are never rewritten.
-- If a memory marker block is corrupted or duplicated, agentmesh refuses to rewrite it and reports an error instead of silently clobbering it.
-- `sync --dry-run` is strictly read-only: it reports every change it would make without creating the hub or touching any agent directory.
+- Doctor checks Node, readable configuration and recognized sensitive arguments without launching third-party servers. Preview leaves the hub untouched. Status shows the last run, last clean run and failed agents. Check summary.errors for skipped unreadable configurations.
+- Each MCP endpoint tracks its actual readback and the corresponding hub version. Local switches and tuning are preserved. Disabled services are skipped for new targets that cannot retain that state. Invalid JSON stays intact. JSON formatting may change. Codex TOML updates patch managed fields.
+- Memory merges reread complete sources. Divergent same-path skill assets stay pending until reconciled. Pull-only sources remain untouched. Damaged memory markers block rewriting.
+- Writes to one hub are serialized with a 30-second wait and dead-owner recovery. On caught write or verification failure, the process attempts to restore changed files while preserving outside edits. Forced termination and power loss are outside this guarantee.
+- History covers transactions recorded by this version. Diff defaults to the latest transaction and shows paths, actions and hashes without contents. Rollback verifies current files, target permissions and backup hashes before applying changes. Undo overlapping runs newest first. Rollbacks are recorded. Empty directories, backup files and append-only audit logs remain.
+- Keep `~/.agentmesh/backups/` and `~/.agentmesh/history/` private. Original files in the backup and deduplicated recovery store can contain credentials. Monitor disk usage. With `policy.backup=false` recovery data is kept in memory for caught errors only and manual rollback is disabled for that run.
+
+### Secrets and portable plugins
+
+Recognized sensitive MCP environment and header values use `${env:NAME}` references. Existing local credentials take precedence. Check missingSecrets for absent values. Detected sensitive arguments and URLs block distribution of the affected entry. Review old exports and backups separately. Detection cannot cover all credential formats or arbitrary hardcoded values in source files.
+
+Portable builds retain source attribution, license and notices. Packaging checks relative JavaScript entries and statically discoverable dependencies and assets. Missing entries, unverifiable dynamic imports and runtimes requiring external installation can block export. Use the native installer in those cases. Check the destination client and licensing terms before distributing packages.
+
 
 ## Install and usage
 
@@ -227,12 +241,11 @@ MCP tools exposed by the plugin:
 ## Development and testing
 
 ```bash
-npm test                 # node --test tests/agentmesh.test.mjs, all in temporary HOME sandboxes
+npm test                 # node --test, all in temporary HOME sandboxes
 ```
 
 Coverage: first-sync adoption and no secret leakage, skill edit propagation, conflict pending → skip (never reopens) / adapt (merge + backup + propagate), same-name conflicts in multiple agents tracked independently, MCP conflict adapt (including read-only DSH manual export), memory add + search, plugin export and WorkBuddy marketplace registration, MCP server protocol with auto-sync, dry-run writes nothing, and format-specific MCP timeout fields not causing sync oscillation.
 
-Performance: on real data with ~1,400 skill directories and ~29k files, an incremental sync takes about 10–15 seconds. Skill hashing uses tree-signature caching with a single directory walk; unchanged plugin bundles and scans are reused.
 
 ## Known limits
 
