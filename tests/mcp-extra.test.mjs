@@ -201,6 +201,20 @@ test('long local launcher paths remain portable, including relative paths', () =
     assert.doesNotThrow(() => assertPortableServer({ args: [script] }));
     assert.throws(() => assertPortableServer({ args: ['--api-key', script] }), /blocked/);
   }
+  for (const script of [
+    'node_modules/example-server/bin/server.js',
+    'dist/agentmesh-server-bundle-standalone.js',
+    'node_modules/@example/very-long-package-name-with-many-words/index.js',
+    '@example/package-name-longer-than-thirty-two-chars'
+  ]) {
+    assert.doesNotThrow(() => assertPortableServer({ args: [script] }));
+    assert.throws(() => assertPortableServer({ args: ['--token', script] }), /blocked/);
+  }
+  assert.throws(() => assertPortableServer({ args: ['./sk-1234567890abcdef1234567890abcdef.js'] }), /blocked/);
+  assert.throws(
+    () => assertPortableServer({ args: ['YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY3ODkw/YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY3ODkw'] }),
+    /blocked/
+  );
 });
 
 test('Codex update separates appended keys from a final line without a newline', () => {

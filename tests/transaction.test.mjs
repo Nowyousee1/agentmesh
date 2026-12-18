@@ -108,7 +108,9 @@ test('doctor identifies invalid client JSON without changing it', (t) => {
   put('.gemini/settings.json', '{"theme":}');
   const r = raw('doctor');
   assert.equal(r.status, 1);
-  assert.ok(JSON.parse(r.stdout).some((x) => x.id === 'gemini' && !x.ok));
+  const checks = JSON.parse(r.stdout);
+  assert.ok(checks.some((x) => x.id === 'gemini' && !x.ok));
+  assert.equal(checks.find((x) => x.id === 'node').level, 'ok');
   assert.equal(read('.gemini/settings.json'), '{"theme":}');
 });
 

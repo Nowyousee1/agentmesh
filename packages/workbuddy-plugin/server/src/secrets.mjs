@@ -40,6 +40,31 @@ function splitHeaderPrefix(value) {
   return { prefix: '', rest: String(value ?? '').trim() };
 }
 
+const SECRET_PREFIX_RE = /^(sk-|ghp_|gho_|ghu_|github_pat_|xox[baprs]-|glpat-|AKIA[0-9A-Z]{16})/;
+const LAUNCHER_EXT_RE = /\.(?:[cm]?[jt]sx?|py|sh|bash|ps1|bat|cmd|rb|pl|php|jar|exe|bin|wasm|json|toml|ya?ml|lua)$/i;
+
+/** Long descriptive directory or file names (kebab/snake/dotted words) are paths, not credentials. */
+function pathComponentLooksSecret(part) {
+  if (!isSecretValue(part)) return false;
+  if (SECRET_PREFIX_RE.test(part)) return true;
+  if (/^[A-Za-z][A-Za-z0-9]*(?:[-_.][A-Za-z0-9]+)+$/.test(part)) return false;
+  return true;
+}
+
+/** A launcher argument can legitimately exceed the generic token length. */
+function isLocalPathArg(arg) {
+  if (!arg || /[=?#\s]/.test(arg) || arg.startsWith('-')) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(arg)) return false;
+  const parts = arg.split('/');
+  if (parts.length < 2) return false;
+  const signal =
+    /^(?:\.{0,2}|~)\/[^/]/.test(arg) ||
+    /(?:^|\/)(?:node_modules|\.bin)\//.test(arg) ||
+    /^@[^/]+\/[^/]+/.test(arg) ||
+    LAUNCHER_EXT_RE.test(parts[parts.length - 1]);
+  return signal && !parts.some((part) => part && pathComponentLooksSecret(part));
+}
+
 /** Reject credentials in fields for which no portable secret reference can be generated.
  * Errors deliberately contain field locations only, never the rejected value. */
 export function assertPortableServer(raw) {
@@ -73,8 +98,7 @@ export function assertPortableServer(raw) {
     }
     if (i > 0 && /^--?/.test(args[i - 1]) && isSecretKey(args[i - 1].replace(/^--?/, '')) && !/^--?/.test(arg)) fail(`args[${i}]`);
     // A long local script path is common in stdio launchers. Still inspect its components.
-    const localPath = /^(?:\.{0,2}|~)\/[^/]/.test(arg) && !/[=?#]/.test(arg);
-    const sensitive = localPath ? arg.split('/').some(isSecretValue) : isSecretValue(arg);
+    const sensitive = isLocalPathArg(arg) ? false : isSecretValue(arg);
     if (sensitive || /\b(?:Bearer|Basic|Token)\s+\S+/i.test(arg) || /(?:api[_-]?key|token|password|secret)\s*[=:]\s*[^\s"']+/i.test(arg)) fail(`args[${i}]`);
     checkUrl(arg, `args[${i}]`);
   }

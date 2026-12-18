@@ -467,7 +467,8 @@ function cmdDoctor(flags) {
       catch { add('bad',key,false,'Invalid hub JSON: '+key); }
     }
   }
-  add('bad', 'node', major > 22 || (major === 22 && minor >= 5), `Node ${process.version}（需要 >= 22.5）`);
+  const nodeOk = major > 22 || (major === 22 && minor >= 5);
+  add(nodeOk ? 'ok' : 'bad', 'node', nodeOk, `Node ${process.version}（需要 >= 22.5）`);
   add(isInitialized() ? 'ok' : 'bad', 'hub', isInitialized(), isInitialized() ? `总库已初始化: ${st.hub}` : '总库未初始化，运行 agentmesh init');
   const detected = st.agents.filter((a) => a.detected);
   add(detected.length ? 'ok' : 'warn', 'agents', detected.length > 0, `探测到 ${detected.length} 个 agent: ${detected.map((a) => a.id).join(', ') || '无'}`);
