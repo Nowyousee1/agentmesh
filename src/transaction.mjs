@@ -50,6 +50,12 @@ export function withLock(fn) {
         try {
           fs.unlinkSync(path.join(lock, entry));
         } catch (e) {
+          // Windows can report a sharing violation while another contender
+          // deletes the stale ticket. Re-read ownership before retrying.
+          if (['EPERM', 'EACCES', 'EBUSY'].includes(e.code) && Date.now() < until) {
+            pause();
+            continue;
+          }
           if (e.code !== 'ENOENT') throw e;
         }
       }
