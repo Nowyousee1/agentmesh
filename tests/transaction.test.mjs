@@ -162,3 +162,26 @@ test('rollback refuses an adapter made pull-only after synchronization', (t) => 
   assert.match(raw('rollback', id).stderr, /outside current writable roots/);
   assert.equal(read('.claude/skills/sample/SKILL.md'), '# revision 2');
 });
+
+test('init preview never creates a hub and init JSON is a single document', (t) => {
+  const { run, p } = fixture(t);
+  assert.equal(run('init', '--dry-run').summary.dryRun, true);
+  assert.equal(fs.existsSync(p('hub')), false);
+  const preview = run('init', '--dry-run', '--force', '--no-sync');
+  assert.equal(preview.wouldCreate, true);
+  assert.equal(fs.existsSync(p('hub')), false);
+  assert.equal(run('init', '--no-sync').created, true);
+  assert.equal(run('init').summary.dryRun, false);
+});
+
+test('init preview leaves existing files and directory entries untouched', (t) => {
+  const { run, p } = fixture(t);
+  run('init', '--no-sync');
+  const snapshot = () => fs.readdirSync(p('hub'), { recursive: true }).sort().map((f) => {
+    const file = p('hub/' + f);
+    return [f, fs.statSync(file).isFile() ? fs.readFileSync(file, 'hex') : null];
+  });
+  const before = snapshot();
+  assert.equal(run('init', '--force', '--dry-run').summary.dryRun, true);
+  assert.deepEqual(snapshot(), before);
+});

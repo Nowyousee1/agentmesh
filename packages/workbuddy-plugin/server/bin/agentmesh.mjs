@@ -91,10 +91,16 @@ function printSummary(summary, report, flags) {
 }
 
 function cmdInit(flags) {
-  const res = initHub({ force: Boolean(flags.force) });
-  out(`agentmesh hub: ${res.root}${res.created ? '（已初始化）' : '（已存在）'}`);
-  if (flags['no-sync']) return;
-  const { summary, report } = runSync({ dryRun: Boolean(flags['dry-run']) });
+  const dryRun = Boolean(flags['dry-run']);
+  const res = dryRun
+    ? { root: hubPaths().root, dryRun, wouldCreate: !isInitialized() }
+    : initHub({ force: Boolean(flags.force) });
+  if (!flags.json) {
+    const status = dryRun ? (res.wouldCreate ? '预览，将初始化' : '预览，已存在') : (res.created ? '已初始化' : '已存在');
+    out('agentmesh hub: ' + res.root + '（' + status + '）');
+  }
+  if (flags['no-sync']) return flags.json ? printJson(res) : undefined;
+  const { summary, report } = runSync({ dryRun });
   printSummary(summary, report, flags);
 }
 
@@ -483,7 +489,7 @@ function help() {
   out(`agentmesh ${VERSION} — 本机所有 AI agent 的共享层（技能 / MCP / 记忆 / 插件）
 
 用法:
-  agentmesh init [--force] [--no-sync]   初始化总库 ~/.agentmesh 并首次同步
+  agentmesh init [--force] [--no-sync] [--dry-run] [--json]   初始化总库 ~/.agentmesh 并首次同步
   agentmesh history [--json]             同步及回滚历史
   agentmesh diff [id] [--json]           文件路径、动作和哈希，不展示正文
   agentmesh rollback <id> [--json]       核对现状后撤销指定事务
@@ -524,7 +530,7 @@ function main() {
       return printJson(result);
     }
     case 'init':
-      return withLock(() => cmdInit(flags));
+      return flags['dry-run'] ? cmdInit(flags) : withLock(() => cmdInit(flags));
     case 'scan':
     case 'status':
       return cmdStatus(flags);
