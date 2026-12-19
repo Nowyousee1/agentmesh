@@ -24,7 +24,7 @@ import {
   agentsDDir
 } from '../src/customagents.mjs';
 
-const VERSION = '0.2.1';
+const VERSION = '0.2.2';
 
 function parseArgs(args) {
   const positional = [];
@@ -65,7 +65,7 @@ function printSummary(summary, report, flags) {
   out(`  涉及 agent: ${summary.agents.join(', ') || '（无）'}`);
   out(`  导入: 技能 ${summary.imported.skills} / MCP ${summary.imported.mcp} / 记忆 ${summary.imported.memory} / 命令 ${summary.imported.commands} / 子代理 ${summary.imported.agents}`);
   out(`  导出: 技能 ${summary.exported.skills} / MCP ${summary.exported.mcp} / 记忆块 ${summary.exported.memory} / 命令 ${summary.exported.commands} / 子代理 ${summary.exported.agents}`);
-  out(`  插件: 清单 ${summary.plugins} 个，可移植包 ${summary.bundledPlugins} 个；Hooks 快照 ${summary.hooks} 个`);
+  out(`  插件: 清单 ${summary.plugins} 个，可移植包 ${summary.bundledPlugins} 个，本机快照 ${summary.localSnapshots ?? 0} 个；Hooks 快照 ${summary.hooks} 个`);
   out(`  跳过 ${summary.skipped} 项，文件改动 ${summary.changes} 处，错误 ${summary.errors} 个`);
   if (summary.conflicts > 0) {
     out('');
@@ -410,7 +410,7 @@ function cmdPlugin(positional, flags) {
     out(`插件清单 ${Object.keys(index.plugins ?? {}).length} 个；可移植包 ${bundles.length} 个`);
     for (const p of Object.values(index.plugins ?? {})) {
       const agents = Object.entries(p.agents ?? {}).map(([a, v]) => `${a}@${v.version}`).join(', ');
-      out(`  ${p.name.padEnd(24)} ${p.portable ? '可移植' : '仅清单'}  skills[${p.skills.join(',')}] mcp[${p.mcpServers.join(',')}]  来源: ${agents}`);
+      out(`  ${p.name.padEnd(24)} ${p.portable ? '可移植' : Object.values(p.agents).some(a => a.localOnly) ? '本机快照' : '仅清单'}  skills[${p.skills.join(',')}] mcp[${p.mcpServers.join(',')}]  来源: ${agents}`);
     }
     return;
   }

@@ -165,3 +165,14 @@ test('memory digest is stable when imports share a millisecond and reload in ID 
       digestRecords(reloaded, 'claude', { maxChars }));
   }
 });
+
+test('explicit memory merge accepts the unchanged original but reopens edits', (t) => {
+  const f = fixture(t);
+  const c = memoryConflict(f);
+  assert.equal(f.run('resolve', c.id, '--adapt').status, 'adapted');
+  f.sync();
+  assert.deepEqual(Object.values(f.conflicts()).filter(x => x.status === 'pending'), []);
+  f.put('.codex/AGENTS.md', '# Global\n\n## Shared title\n\nChanged canonical memory body.\n');
+  f.sync();
+  assert.ok(Object.values(f.conflicts()).some(x => x.status === 'pending' && x.agent === 'codex'));
+});

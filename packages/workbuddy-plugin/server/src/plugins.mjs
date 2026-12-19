@@ -151,9 +151,62 @@ const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" wi
 </svg>
 `;
 
+/** Local runtimes stay with their host. Never invoke or copy the external executable. */
+function needsHost(servers) {
+  const local = value => /^(?:[a-z]:[\\/]|[\\/]|~[\\/]|%[^%]+%|\$\{)/i.test(value ?? '') &&
+    !/^\$\{(?:PLUGIN_ROOT|CLAUDE_PLUGIN_ROOT|CODEX_PLUGIN_ROOT)\}(?:[\\/]|$)/.test(value);
+  return Object.values(servers).some(s => s.transport === 'stdio' &&
+    (local(s.command) || local(s.cwd) || s.args.some(local)));
+}
+
+// Keep a verified local copy of public assets and code. Bindings stay in the native installation.
+function snapshotNative(ctx, agent, plugin) {
+  const root = fs.realpathSync(plugin.path);
+  const name = safeName(plugin.name);
+  const version = safeName(plugin.version || 'unknown');
+  const out = path.join(path.dirname(ctx.paths.pluginIndex), 'local-only', safeName(agent), name, version);
+  const content = path.join(out, 'content');
+  const files = Object.create(null);
+  const bindings = Object.create(null);
+  const plan = new Map();
+  for (const f of X.walkFiles(root)) {
+    const binding = /^\.?mcp\.json$/i.test(f.rel);
+    if (!binding && (PRIVATE_FILE.test(f.rel) ||
+        !(/^(?:skills|commands|dist|assets|scripts|server)\/.+\.(?:[cm]?js|md|svg|css|png)$/i.test(f.rel) ||
+          /^(?:server\.[cm]?js|license(?:\.md)?)$/i.test(f.rel)))) continue;
+    if (path.relative(root, fs.realpathSync(f.abs)) !== path.normalize(f.rel))
+      throw new Error('Native snapshot source links outside its plugin');
+    if (binding) bindings[f.rel] = X.sha256File(f.abs);
+    else {
+      files[f.rel] = X.sha256File(f.abs);
+      plan.set(f.rel, { source: f.abs });
+    }
+  }
+  if (!Object.keys(bindings).length) throw new Error('Missing native connector configuration');
+  const manifest = {
+    format: 'local-only-v2', agent, name, version, files, bindings,
+    requiresNativeInstall: true, bindingsOnly: plan.size === 0
+  };
+  if (!ctx.dryRun) {
+    const dest = path.join(out, 'snapshot.json');
+    const same = stableStringify(X.readJson(dest, null)) === stableStringify(manifest);
+    const verified = () => Object.entries(files).every(([rel, hash]) => {
+      const target = path.join(content, rel);
+      return X.isFile(target) && X.sha256File(target) === hash;
+    });
+    if (!same || !verified()) {
+      writePlan({ files: plan }, content);
+      if (!verified()) throw new Error('Native snapshot verification failed');
+      X.writeJson(dest, manifest);
+    }
+  }
+  (ctx.report.localSnapshots ??= []).push({ agent, name, version, files: plan.size, bindingsOnly: manifest.bindingsOnly });
+}
+
+
 /** Inventory plugins across agents into hub plugins/index.json. */
 export function scanPlugins(ctx) {
-  const index = { version: 1, scannedAt: nowIso(), plugins: {} };
+  const index = { version: 1, scannedAt: nowIso(), plugins: Object.create(null) };
   for (const adapter of ctx.adapters) {
     if (!adapter.capabilities.plugins) continue;
     let list = [];
@@ -163,7 +216,20 @@ export function scanPlugins(ctx) {
       ctx.report.errors.push({ agent: adapter.id, phase: 'plugins.list', error: String(err.message ?? err) });
       continue;
     }
-    for (const p of list) {
+    for (const item of list) {
+      const p = { ...item };
+      if (p.portable && p.mcpServers?.length) {
+        try {
+          if (needsHost(readBundleMcp(p.path))) {
+            p.portable = false;
+            snapshotNative(ctx, adapter.id, p);
+            p.localOnly = true;
+          }
+        } catch (err) {
+          p.portable = false;
+          ctx.report.errors.push({ agent: adapter.id, name: p.name, phase: 'plugins.bundle', error: err.message });
+        }
+      }
       const entry = (index.plugins[p.name] = index.plugins[p.name] ?? {
         name: p.name,
         description: p.description || '',
@@ -186,6 +252,7 @@ export function scanPlugins(ctx) {
         commands: p.commands,
         sizeBytes: p.sizeBytes,
         sig: p.sig,
+        localOnly: Boolean(p.localOnly),
         portable: p.portable
       };
       entry.skills = [...new Set([...entry.skills, ...p.skills])];
@@ -244,6 +311,7 @@ export function bundlePortablePlugins(ctx) {
     const sourceSig = info.sig ?? X.treeSignature(info.path);
     if (
       existing &&
+      existing.sourceAgent === agentId &&
       existing.packagingVersion === PACKAGING_VERSION &&
       existing.sourceSig === sourceSig &&
       existing.version === info.version &&
@@ -289,9 +357,17 @@ export function bundlePortablePlugins(ctx) {
 export function listBundles(paths) {
   const out = [];
   if (!X.isDir(paths.pluginBundles)) return out;
+  const index = paths.pluginIndex ? X.readConfigJson(paths.pluginIndex, null) : null;
   for (const name of X.listDirs(paths.pluginBundles)) {
+    // Retain old files for recovery, but never offer a superseded native binding for export.
+    const current = index?.plugins?.[name];
+    if (current && !current.portable) continue;
     const mesh = X.readJson(path.join(paths.pluginBundles, name, 'mesh.json'), null);
-    if (mesh) out.push({ ...mesh, contentDir: path.join(paths.pluginBundles, name, 'content') });
+    if (mesh && current) {
+      const source = current.agents?.[mesh.sourceAgent];
+      if (!source?.portable || source.version !== mesh.version || (source.sig && source.sig !== mesh.sourceSig)) continue;
+    }
+    if (mesh && mesh.name === name) out.push({ ...mesh, contentDir: path.join(paths.pluginBundles, name, 'content') });
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }

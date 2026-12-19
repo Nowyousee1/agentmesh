@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "agentmesh",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "让本机所有 AI agent（Codex / WorkBuddy / Claude Code / DSH 等）共享同一份技能、MCP 定义、记忆与插件；插件加载即自动同步。",
   "author": {
     "name": "Nowyousee1"
