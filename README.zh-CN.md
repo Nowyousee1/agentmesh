@@ -181,6 +181,8 @@ MCP 环境变量和请求头中的已识别敏感值会改为 `${env:NAME}` 占�
 
 可移植插件保留来源作者、许可与声明文件。打包检查相对 JavaScript 入口、静态依赖与部分资源引用。无法验证的动态依赖、缺失入口和需另装依赖的运行时会被拒绝，请查看报告并使用原生安装方式。对外分发前仍需验证目标客户端加载及许可条件。
 
+使用绝对启动路径、本机工作目录或客户端专用路径变量的 MCP 插件保留在原客户端。同步时，本机快照与可移植包分开保存。快照包含部分代码、资源和连接配置文件的哈希。仅有连接配置时只记录哈希。快照不能独立安装，请保留原生插件和配置。来源改为本机专用后，旧包保留在磁盘上，但不再提供导出。
+
 ## 从源码运行
 
 已通过 npm 安装的用户可以跳过克隆步骤，直接用 `agentmesh` 代替下方的 `node bin/agentmesh.mjs`。
@@ -242,6 +244,7 @@ node bin/agentmesh.mjs install-workbuddy-plugin # 注册到 WorkBuddy 本地插�
   memory/index.json     记忆索引
   plugins/index.json    各端插件清单
   plugins/bundles/      可移植插件包
+  plugins/local-only/   本机快照，不参与导出
   assets/               commands / agents / hooks 快照
   exports/<agent>/      导出产物（DSH connections.json、插件包等）
   backups/<syncTs>/     被覆盖文件的备份

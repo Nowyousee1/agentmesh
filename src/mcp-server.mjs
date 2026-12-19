@@ -8,7 +8,7 @@ import { loadRecords, searchRecords, addUserMemory, buildIndex } from './memory.
 import { truncate } from './util.mjs';
 import { readTextIfExists } from './adapters/common.mjs';
 
-const VERSION = '0.2.1';
+const VERSION = '0.2.2';
 
 function textResult(text) {
   return { content: [{ type: 'text', text: typeof text === 'string' ? text : JSON.stringify(text, null, 2) }] };

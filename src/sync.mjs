@@ -154,6 +154,7 @@ export function summarizeReport(report) {
     missingSecrets: report.missingSecrets.length,
     manual: count(report.manual),
     plugins: report.plugins.length,
+    localSnapshots: count(report.localSnapshots ?? []),
     bundledPlugins: count(report.bundledPlugins ?? []),
     hooks: count(report.hooks),
     errors: count(report.errors),

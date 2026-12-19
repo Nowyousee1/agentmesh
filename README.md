@@ -181,6 +181,8 @@ Recognized sensitive MCP environment and header values use `${env:NAME}` referen
 
 Portable builds retain source attribution, license and notices. Packaging checks relative JavaScript entries and statically discoverable dependencies and assets. Missing entries, unverifiable dynamic imports and runtimes requiring external installation can block export. Use the native installer in those cases. Check the destination client and licensing terms before distributing packages.
 
+Host-specific MCP launchers (absolute executable paths, local working directories or client-only path variables) stay in their original client. Sync records local snapshots separately from portable bundles. These contain selected code and assets plus hashes of connector files. A bindings-only snapshot contains hashes only. Neither kind is a standalone installer. Keep the native installation and configuration. Older bundles from a source now marked local are retained on disk but excluded from export.
+
 
 ## Run from source
 
@@ -243,6 +245,7 @@ MCP tools exposed by the plugin:
   memory/index.json     memory index
   plugins/index.json    plugin inventory across agents
   plugins/bundles/      portable plugin bundles
+  plugins/local-only/   local snapshots, excluded from export
   assets/               commands / agents / hooks snapshots
   exports/<agent>/      generated exports (DSH connections.json, plugin packages, ...)
   backups/<syncTs>/     backups of overwritten files

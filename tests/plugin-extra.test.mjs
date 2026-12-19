@@ -224,3 +224,74 @@ test('native plugin exports retain one MCP file in each target schema', (t) => {
     assert.ok(!JSON.stringify(doc).includes('PRIVATE_PLUGIN_VALUE'));
   }
 });
+
+test('native connector snapshots keep host bindings private and retire stale bundles', (t) => {
+  const f = fixture(t);
+  f.sync();
+  assert.equal(listBundles(f.ctx.paths).length, 1);
+  f.put('scripts/helper.js', 'console.log("ok")');
+  f.put('scripts/credentials.js', 'PRIVATE_SENTINEL');
+  f.put('.mcp.json', JSON.stringify({ mcpServers: { demo: {
+    command: 'C:\\Host\\node.exe', args: ['C:\\Host\\start.js'], env: { API_TOKEN: 'PRIVATE_SENTINEL' }
+  } } }));
+  f.ctx.dryRun = true;
+  assert.deepEqual(f.sync(), []);
+  const local = path.join(f.root, 'hub/plugins/local-only/codex/demo/1.0.0');
+  assert.ok(!fs.existsSync(local));
+  f.ctx.dryRun = false;
+  assert.deepEqual(f.sync(), []);
+  assert.deepEqual(f.ctx.report.errors, []);
+  assert.deepEqual(listBundles(f.ctx.paths), []);
+  const manifest = fs.readFileSync(path.join(local, 'snapshot.json'), 'utf8');
+  assert.doesNotMatch(manifest, /PRIVATE_SENTINEL|Host/);
+  assert.ok(JSON.parse(manifest).bindings['.mcp.json']);
+  assert.ok(!fs.existsSync(path.join(local, 'content/.mcp.json')));
+  assert.ok(!fs.existsSync(path.join(local, 'content/scripts/credentials.js')));
+  const helper = path.join(local, 'content/scripts/helper.js');
+  fs.writeFileSync(helper, 'broken');
+  f.sync();
+  assert.equal(fs.readFileSync(helper, 'utf8'), 'console.log("ok")');
+  f.put('.mcp.json', JSON.stringify({ mcpServers: { demo: { command: 'node', args: ['server.js'] } } }));
+  f.sync();
+  assert.equal(listBundles(f.ctx.paths).length, 1);
+});
+
+for (const config of [
+  { command: 'node', args: ['/opt/runtime/start.mjs'] },
+  { command: 'node', cwd: '${CODEBUDDY_PLUGIN_ROOT}', args: ['dist/index.js'] },
+  { command: 'cmd.exe', cwd: 'C:/client/cache', args: ['/c', 'start'] },
+  { command: '/opt/vendor/native' }
+]) test('host-specific launcher remains local: ' + JSON.stringify(config), (t) => {
+  const f = fixture(t);
+  f.put('.mcp.json', JSON.stringify({ mcpServers: { demo: config } }));
+  assert.deepEqual(f.sync(), []);
+  assert.deepEqual(f.ctx.report.errors, []);
+  assert.equal(f.ctx.report.localSnapshots.length, 1);
+  assert.equal(f.ctx.pluginIndex.plugins.demo.agents.codex.portable, false);
+});
+
+test('plugin-relative node entry remains portable', (t) => {
+  const f = fixture(t, { args: ['${PLUGIN_ROOT}/server.js'] });
+  assert.equal(f.sync().length, 1);
+  assert.deepEqual(f.ctx.report.errors, []);
+});
+
+test('a connector without transferable files is explicitly bindings-only', (t) => {
+  const f = fixture(t);
+  fs.rmSync(path.join(f.source, 'skills'), { recursive: true });
+  fs.unlinkSync(path.join(f.source, 'LICENSE'));
+  fs.unlinkSync(path.join(f.source, 'server.js'));
+  f.put('.mcp.json', JSON.stringify({ mcpServers: { demo: { command: '/host/connector' } } }));
+  f.sync();
+  assert.equal(f.ctx.report.localSnapshots[0].bindingsOnly, true);
+  assert.equal(f.ctx.report.errors.length, 0);
+});
+
+test('a previously portable plugin cannot be exported after failed repackaging', (t) => {
+  const f = fixture(t);
+  f.sync();
+  f.put('server.js', "import 'missing-native-library';");
+  f.sync();
+  assert.equal(f.ctx.report.errors.length, 1);
+  assert.deepEqual(listBundles(f.ctx.paths), []);
+});

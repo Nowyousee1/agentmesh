@@ -169,6 +169,11 @@ export function ingestCandidate(ctx, candidate, { allowConflict = true } = {}) {
       return 'created';
     }
     if (allowConflict) {
+      // A previous canonical copy is still valid after an explicit merge. Bind the
+      // exception to both the exact input and the current merged record.
+      if (Object.values(ctx.conflictsDoc.conflicts).some(c => c.kind === 'memory' &&
+          c.name === id && c.status === 'adapted' && c.mergedHash === existingHash &&
+          c.previousCopies?.[candidate.source] === hash)) return 'merged';
       // Already resolved for this exact incoming version? Don't reopen the conflict.
       const existingConflict = getConflict(ctx, 'memory', id, candidate.source);
       if (existingConflict && ['adapted', 'skipped'].includes(existingConflict.status) && existingConflict.agents?.[candidate.source] === hash) {
@@ -355,8 +360,18 @@ export function adaptMemoryConflict(ctx, id, adapterId) {
   if (other && !rec.body.includes(other)) {
     rec.body = `${rec.body}\n\n---\n\n（以下合并自 ${adapterId} 的版本）\n\n${other}`;
   }
+  // Carry the accepted source hashes forward when another client is merged later.
+  const previous = Object.create(null);
+  for (const source of rec.sources ?? [rec.source]) previous[source] = conflict.hashes.hub;
+  for (const prior of Object.values(ctx.conflictsDoc.conflicts)) {
+    if (prior.kind === 'memory' && prior.name === id && prior.status === 'adapted' &&
+        prior.mergedHash === conflict.hashes.hub) Object.assign(previous, prior.previousCopies);
+  }
+  previous[adapterId] = conflict.agents[adapterId];
+  conflict.previousCopies = previous;
   rec.sources = [...new Set([...(rec.sources ?? [rec.source]), adapterId])];
   rec.updated = nowIso();
+  conflict.mergedHash = recordContentHash(rec);
   if (!ctx.dryRun) saveRecord(ctx.paths, rec);
   return { id, title: rec.title, merged: true };
 }
