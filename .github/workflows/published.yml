@@ -1,0 +1,23 @@
+name: Published npm package
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+      - name: Install the published version into an empty prefix
+        shell: bash
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          npm install --global --prefix ./installed --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org "@nowyousee1/agentmesh@$version"
+      - run: node scripts/verify-install.mjs installed

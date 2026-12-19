@@ -8,7 +8,7 @@ import { loadRecords, searchRecords, addUserMemory, buildIndex } from './memory.
 import { truncate } from './util.mjs';
 import { readTextIfExists } from './adapters/common.mjs';
 
-const VERSION = '0.2.2';
+const VERSION = '0.2.3';
 
 function textResult(text) {
   return { content: [{ type: 'text', text: typeof text === 'string' ? text : JSON.stringify(text, null, 2) }] };
@@ -246,6 +246,6 @@ export function startMcpServer({ autoSync = true, version = VERSION } = {}) {
     }
   });
 
-  rl.on('close', () => process.exit(0));
+  // EOF stops readline. Let pending startup work and buffered JSON-RPC writes drain naturally.
   return { startupSync };
 }
