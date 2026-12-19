@@ -283,7 +283,10 @@ export function digestRecords(records, agentId, { maxChars = 6000 } = {}) {
     const ai = importanceOf(a.kind, a.title, a.body);
     const bi = importanceOf(b.kind, b.title, b.body);
     if (ai !== bi) return bi - ai;
-    return String(b.updated ?? '').localeCompare(String(a.updated ?? ''));
+    // First sync uses import order, later syncs load filenames in ID order.
+    // Multiple records can share the same millisecond, including at the digest cutoff.
+    const recent = String(b.updated ?? '').localeCompare(String(a.updated ?? ''));
+    return recent || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   });
   const lines = [];
   let used = 0;

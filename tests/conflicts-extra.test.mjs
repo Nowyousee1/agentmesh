@@ -153,3 +153,15 @@ test('command and subagent preview matches actual targets actions and content ha
   assert.deepEqual(preview.summary.exported, actual.summary.exported);
   assert.deepEqual(changes(preview.report), changes(actual.report));
 });
+
+test('memory digest is stable when imports share a millisecond and reload in ID order', async () => {
+  const { makeRecord, digestRecords } = await import('../src/memory.mjs');
+  const records = ['alpha', 'bravo', 'gamma'].map(title => makeRecord({
+    title, body: 'sample', kind: 'note', source: 'codex', updated: '2026-01-01T00:00:00.001Z'
+  }));
+  const reloaded = [...records].sort((a, b) => a.id < b.id ? -1 : 1);
+  for (const maxChars of [40, 6000]) {
+    assert.deepEqual(digestRecords([...reloaded].reverse(), 'claude', { maxChars }),
+      digestRecords(reloaded, 'claude', { maxChars }));
+  }
+});
