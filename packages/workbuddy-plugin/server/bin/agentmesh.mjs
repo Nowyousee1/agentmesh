@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { history, diff, rollback, withLock, transaction } from '../src/transaction.mjs';
+import { activeAdapters } from '../src/registry.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +24,7 @@ import {
   agentsDDir
 } from '../src/customagents.mjs';
 
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 
 function parseArgs(args) {
   const positional = [];
@@ -89,10 +91,16 @@ function printSummary(summary, report, flags) {
 }
 
 function cmdInit(flags) {
-  const res = initHub({ force: Boolean(flags.force) });
-  out(`agentmesh hub: ${res.root}${res.created ? '（已初始化）' : '（已存在）'}`);
-  if (flags['no-sync']) return;
-  const { summary, report } = runSync({ dryRun: Boolean(flags['dry-run']) });
+  const dryRun = Boolean(flags['dry-run']);
+  const res = dryRun
+    ? { root: hubPaths().root, dryRun, wouldCreate: !isInitialized() }
+    : initHub({ force: Boolean(flags.force) });
+  if (!flags.json) {
+    const status = dryRun ? (res.wouldCreate ? '预览，将初始化' : '预览，已存在') : (res.created ? '已初始化' : '已存在');
+    out('agentmesh hub: ' + res.root + '（' + status + '）');
+  }
+  if (flags['no-sync']) return flags.json ? printJson(res) : undefined;
+  const { summary, report } = runSync({ dryRun });
   printSummary(summary, report, flags);
 }
 
@@ -105,6 +113,8 @@ function cmdStatus(flags) {
   out('agentmesh 状态');
   out(`  总库        ${st.hub}${st.initialized ? '' : '（未初始化，运行 agentmesh init）'}`);
   out(`  上次同步    ${st.lastSyncAt ?? '从未'}`);
+  out(`  最近成功    ${st.lastSuccessAt ?? '暂无记录'}，失败端: ${st.failedAgents.join(', ') || '无'}`);
+  out('  同步触发    显式调用或 MCP 启动时（可关闭），不持续监听');
   out(`  总库内容    技能 ${st.hubCounts.skills} / MCP ${st.hubCounts.mcpServers} / 记忆 ${st.hubCounts.memoryRecords} / 插件 ${st.hubCounts.plugins}（可移植包 ${st.hubCounts.pluginBundles}）`);
   out(`  冲突        待处理 ${st.conflicts.pending} / 已跳过 ${st.conflicts.skipped} / 已合并 ${st.conflicts.adapted}`);
   out('  Agent:');
@@ -239,7 +249,7 @@ function cmdAgent(positional, flags) {
 }
 
 function cmdSync(flags) {
-  if (!flags['dry-run'] && !isInitialized()) initHub();
+
   const { summary, report } = runSync({ dryRun: Boolean(flags['dry-run']) });
   printSummary(summary, report, flags);
 }
@@ -320,6 +330,7 @@ function cmdMcp(positional, flags) {
       env: raw.env,
       cwd: raw.cwd,
       url: raw.url,
+      enabled: raw.enabled,
       headers: raw.headers ?? raw.http_headers
     });
     doc.servers[name] = { ...canonical, sources: ['user'], updatedAt: nowIso() };
@@ -437,14 +448,38 @@ function cmdInstallWorkbuddyPlugin(flags) {
 }
 
 function cmdDoctor(flags) {
-  const st = collectStatus();
   const checks = [];
+  let st;
+  try { st = collectStatus(); }
+  catch (e) {
+    checks.push({ level: 'bad', id: 'hub', ok: false, msg: e.message });
+    process.exitCode = 1;
+    return flags.json ? printJson(checks) : out(e.message);
+  }
   const add = (level, id, ok, msg) => checks.push({ level, id, ok, msg });
-  add('ok', 'node', Number(process.versions.node.split('.')[0]) >= 22, `Node ${process.version}（需要 >= 22.5）`);
+  const [major,minor] = process.versions.node.split('.').map(Number);
+  for (const a of activeAdapters(st.initialized ? loadHub() : defaultHubConfig())) {
+    if (!a.capabilities.mcp) continue;
+    try {
+      const {servers} = a.readMcp();
+      for (const [name, raw] of Object.entries(servers ?? {})) sanitizeServer(name,raw);
+      add('ok', a.id, true, 'MCP configuration readable');
+    }
+    catch { add('bad', a.id, false, 'Invalid or sensitive MCP configuration; check original file'); }
+  }
+  if (st.initialized) {
+    for (const key of ['state','conflicts','mcpServers','pluginIndex','memoryIndex']) {
+      try { X.readConfigJson(hubPaths()[key]); }
+      catch { add('bad',key,false,'Invalid hub JSON: '+key); }
+    }
+  }
+  const nodeOk = major > 22 || (major === 22 && minor >= 5);
+  add(nodeOk ? 'ok' : 'bad', 'node', nodeOk, `Node ${process.version}（需要 >= 22.5）`);
   add(isInitialized() ? 'ok' : 'bad', 'hub', isInitialized(), isInitialized() ? `总库已初始化: ${st.hub}` : '总库未初始化，运行 agentmesh init');
   const detected = st.agents.filter((a) => a.detected);
   add(detected.length ? 'ok' : 'warn', 'agents', detected.length > 0, `探测到 ${detected.length} 个 agent: ${detected.map((a) => a.id).join(', ') || '无'}`);
   add(st.conflicts.pending ? 'warn' : 'ok', 'conflicts', st.conflicts.pending === 0, st.conflicts.pending ? `有 ${st.conflicts.pending} 个待处理冲突` : '没有待处理冲突');
+  if (checks.some(c => !c.ok && c.level === 'bad')) process.exitCode = 1;
   if (flags.json) return printJson(checks);
   out('agentmesh doctor');
   for (const c of checks) out(`  ${c.ok ? '✓' : c.level === 'warn' ? '!' : '✗'} [${c.id}] ${c.msg}`);
@@ -454,7 +489,10 @@ function help() {
   out(`agentmesh ${VERSION} — 本机所有 AI agent 的共享层（技能 / MCP / 记忆 / 插件）
 
 用法:
-  agentmesh init [--force] [--no-sync]   初始化总库 ~/.agentmesh 并首次同步
+  agentmesh init [--force] [--no-sync] [--dry-run] [--json]   初始化总库 ~/.agentmesh 并首次同步
+  agentmesh history [--json]             同步及回滚历史
+  agentmesh diff [id] [--json]           文件路径、动作和哈希，不展示正文
+  agentmesh rollback <id> [--json]       核对现状后撤销指定事务
   agentmesh scan                         只读：查看探测到的 agent 与总库状态
   agentmesh status [--json]              总览
   agentmesh agents [--json]              列出适配器与探测结果
@@ -483,15 +521,23 @@ function main() {
   const cmd = argv[0] ?? 'help';
   const { positional, flags } = parseArgs(argv.slice(1));
   switch (cmd) {
+    case 'history':
+    case 'diff':
+    case 'rollback': {
+      const result = cmd === 'history'
+        ? history()
+        : cmd === 'rollback' ? rollback(positional[0]) : diff(positional[0]);
+      return printJson(result);
+    }
     case 'init':
-      return cmdInit(flags);
+      return flags['dry-run'] ? cmdInit(flags) : withLock(() => cmdInit(flags));
     case 'scan':
     case 'status':
       return cmdStatus(flags);
     case 'agents':
       return cmdAgents(flags);
     case 'agent':
-      return cmdAgent(positional, flags);
+      return ['add','remove'].includes(positional[0]) ? withLock(() => cmdAgent(positional, flags)) : cmdAgent(positional, flags);
     case 'sync':
       return cmdSync(flags);
     case 'conflicts':
@@ -501,13 +547,17 @@ function main() {
     case 'skill':
       return cmdSkill(positional, flags);
     case 'mcp':
-      return cmdMcp(positional, flags);
+      return ['add','remove'].includes(positional[0])
+        ? transaction('mcp ' + positional[0], () => cmdMcp(positional, flags))
+        : withLock(() => cmdMcp(positional, flags));
     case 'memory':
-      return cmdMemory(positional, flags);
+      return positional[0] === 'add' ? transaction('memory add', () => cmdMemory(positional, flags)) : withLock(() => cmdMemory(positional, flags));
     case 'plugin':
-      return cmdPlugin(positional, flags);
+      return positional[0] === 'export'
+        ? transaction('plugin export', () => cmdPlugin(positional, flags))
+        : withLock(() => cmdPlugin(positional, flags));
     case 'install-workbuddy-plugin':
-      return cmdInstallWorkbuddyPlugin(flags);
+      return withLock(() => cmdInstallWorkbuddyPlugin(flags));
     case 'doctor':
       return cmdDoctor(flags);
     case 'mcp-serve':

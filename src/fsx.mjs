@@ -39,15 +39,46 @@ export function readJson(p, fallback = null) {
   }
 }
 
-export function ensureDir(p) {
-  fs.mkdirSync(p, { recursive: true });
+// Configuration read failures must never be mistaken for an empty document.
+export function readConfigJson(p, fallback = {}) {
+  let raw;
+  try { raw = readText(p); }
+  catch (err) { if (err.code === 'ENOENT') return fallback; throw err; }
+  let doc;
+  try { doc = JSON.parse(raw.replace(/^\uFEFF/, '')); }
+  catch { throw new Error('Invalid JSON: ' + p); }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new Error('Expected JSON object: ' + p);
+  return doc;
 }
 
-export function writeText(p, text) {
+let observer;
+export function observeWrites(fn) { observer = fn; }
+
+export function removeFile(p) {
+  if (!isFile(p)) return;
+  observer?.(p, null);
+  fs.unlinkSync(p);
+}
+
+export function copyFile(from, to) {
+  writeText(to, fs.readFileSync(from), fs.statSync(from).mode);
+}
+
+export function ensureDir(p) {
+  fs.mkdirSync(p, { recursive: true, mode: 0o700 });
+}
+
+export function writeText(p, text, mode = 0o600) {
+  if (isFile(p)) mode = fs.statSync(p).mode;
   ensureDir(path.dirname(p));
+  observer?.(p, Buffer.isBuffer(text) ? text : Buffer.from(text));
   const tmp = `${p}.agentmesh-tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-  fs.writeFileSync(tmp, text, 'utf8');
-  fs.renameSync(tmp, p);
+  try {
+    fs.writeFileSync(tmp, text, { flag: 'wx', mode: mode & 0o777 });
+    fs.renameSync(tmp, p);
+  } finally {
+    if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+  }
 }
 
 export function writeJson(p, obj) {
@@ -154,13 +185,13 @@ export function copyDir(src, dst, opts = {}) {
       ensureDir(dir);
       lastDir = dir;
     }
-    fs.copyFileSync(f.abs, to);
+    copyFile(f.abs, to);
   }
 }
 
 /**
  * Make dst mirror src without ever recursively deleting a directory:
- * copy/overwrite files (skipping identical size+mtime), then delete stale files one by one.
+ * copy/overwrite files (skipping identical content), then delete stale files one by one.
  * This keeps updates safe under bulk-delete guards and preserves mtimes of unchanged files.
  */
 export function syncDir(src, dst, opts = {}) {
@@ -180,12 +211,12 @@ export function syncDir(src, dst, opts = {}) {
     let same = false;
     try {
       const st = fs.statSync(to);
-      same = st.isFile() && st.size === f.size && Math.trunc(st.mtimeMs) === Math.trunc(f.mtimeMs);
+      same = st.isFile() && st.size === f.size && sha256File(to) === sha256File(f.abs);
     } catch {
       same = false;
     }
     if (!same) {
-      fs.copyFileSync(f.abs, to);
+      copyFile(f.abs, to);
       try {
         const t = new Date(f.mtimeMs);
         fs.utimesSync(to, t, t);
@@ -197,11 +228,7 @@ export function syncDir(src, dst, opts = {}) {
   if (isDir(dst)) {
     for (const f of walkFiles(dst)) {
       if (!srcSet.has(f.rel)) {
-        try {
-          fs.rmSync(f.abs, { force: true });
-        } catch {
-          /* ignore */
-        }
+        removeFile(f.abs);
       }
     }
   }

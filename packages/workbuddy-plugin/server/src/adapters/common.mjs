@@ -111,6 +111,8 @@ export function scanPluginCache(cacheDir, opts = {}) {
           dirName: plugin,
           version: info.version || version,
           description: info.description,
+          author: info.manifest?.author,
+          license: info.manifest?.license,
           marketplace,
           path: dir,
           manifestKind: info.manifestKind,

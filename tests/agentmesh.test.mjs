@@ -50,6 +50,7 @@ args = ["-y", "codex-only-mcp"]
   w('.codex/hooks.json', '{"hooks":[]}\n');
   w('.codex/plugins/cache/demo/skillpack/1.0.0/.codex-plugin/plugin.json', JSON.stringify({ name: 'skillpack', version: '1.0.0', description: 'Demo skill pack' }));
   w('.codex/plugins/cache/demo/skillpack/1.0.0/skills/packskill/SKILL.md', '---\nname: packskill\ndescription: "Pack skill"\n---\n\nPack body.\n');
+  w('.codex/plugins/cache/demo/skillpack/1.0.0/pack.js', '// fixture entry point');
   w('.codex/plugins/cache/demo/skillpack/1.0.0/.mcp.json', JSON.stringify({ mcpServers: { packmcp: { command: 'node', args: ['pack.js'] } } }));
 
   // ---- WorkBuddy ----

@@ -1,10 +1,10 @@
 import path from 'node:path';
 import * as X from './fsx.mjs';
 import { nowIso, sha256, stableStringify } from './util.mjs';
-import { recordConflict, isPending, isSkippedFor, getConflict } from './conflicts.mjs';
+import { recordConflict, isPending, isSkippedFor, getConflict, reconcileConflict } from './conflicts.mjs';
 
 function loadItems(paths) {
-  const doc = X.readJson(path.join(paths.assets, 'commands.json'), null) ?? { version: 1, items: {} };
+  const doc = X.readConfigJson(path.join(paths.assets, 'commands.json'), null) ?? { version: 1, items: {} };
   doc.items = doc.items ?? {};
   return doc;
 }
@@ -13,10 +13,32 @@ function saveItems(paths, doc) {
   X.writeJson(path.join(paths.assets, 'commands.json'), doc);
 }
 
+function commandContent(ctx, name) {
+  if (ctx.commandContents?.has(name)) return ctx.commandContents.get(name);
+  const file = path.join(ctx.paths.commands, ...`${name}.md`.split('/'));
+  return X.isFile(file) ? X.readText(file) : null;
+}
+
+function setCommandContent(ctx, name, content) {
+  if (!ctx.commandContents) ctx.commandContents = new Map();
+  ctx.commandContents.set(name, content);
+  if (!ctx.dryRun) X.writeText(path.join(ctx.paths.commands, ...`${name}.md`.split('/')), content);
+}
+
+function hubAgent(ctx, name) {
+  return ctx.virtualAgents?.get(name) ?? X.readConfigJson(path.join(ctx.paths.agents, `${name}.json`), null);
+}
+
+function setHubAgent(ctx, name, agent) {
+  if (!ctx.virtualAgents) ctx.virtualAgents = new Map();
+  ctx.virtualAgents.set(name, agent);
+  if (!ctx.dryRun) X.writeJson(path.join(ctx.paths.agents, `${name}.json`), agent);
+}
+
 /* ------------------------------- commands / prompts ------------------------------- */
 
 export function importCommands(ctx) {
-  const doc = loadItems(ctx.paths);
+  const doc = ctx.commandItems ??= loadItems(ctx.paths);
   let dirty = false;
   for (const adapter of ctx.adapters) {
     if (!adapter.capabilities.commands || adapter.direction === 'push') continue;
@@ -30,9 +52,8 @@ export function importCommands(ctx) {
     for (const { name, content } of list) {
       const hash = sha256(content);
       const item = doc.items[name];
-      const hubFile = path.join(ctx.paths.commands, ...`${name}.md`.split('/'));
-      if (!item || !X.isFile(hubFile)) {
-        if (!ctx.dryRun) X.writeText(hubFile, content);
+      if (!item || commandContent(ctx, name) === null) {
+        setCommandContent(ctx, name, content);
         doc.items[name] = { hash, sources: [adapter.id], updatedAt: nowIso() };
         dirty = true;
         ctx.state.observed[adapter.id].commands[name] = hash;
@@ -40,8 +61,9 @@ export function importCommands(ctx) {
         ctx.report.imported.commands.push({ name, from: adapter.id, action: 'adopted' });
         continue;
       }
-      const hubHash = sha256(X.readText(hubFile));
+      const hubHash = sha256(commandContent(ctx, name));
       if (hash === hubHash) {
+        reconcileConflict(ctx, 'command', name, adapter.id, hash);
         if (!(item.sources ?? []).includes(adapter.id)) {
           item.sources = [...new Set([...(item.sources ?? []), adapter.id])];
           dirty = true;
@@ -53,7 +75,7 @@ export function importCommands(ctx) {
       const observed = ctx.state.observed[adapter.id].commands[name];
       if (observed !== undefined && hash === observed) continue;
       if (observed !== undefined && observed === hubHash) {
-        if (!ctx.dryRun) X.writeText(hubFile, content);
+        setCommandContent(ctx, name, content);
         doc.items[name] = { hash, sources: [...new Set([...(item.sources ?? []), adapter.id])], updatedAt: nowIso() };
         dirty = true;
         ctx.state.observed[adapter.id].commands[name] = hash;
@@ -76,7 +98,7 @@ export function importCommands(ctx) {
 }
 
 export function exportCommands(ctx) {
-  const doc = loadItems(ctx.paths);
+  const doc = ctx.commandItems ??= loadItems(ctx.paths);
   for (const adapter of ctx.adapters) {
     if (!adapter.capabilities.commands || adapter.direction === 'pull') continue;
     if (!adapter.writeCommand || typeof adapter.writeCommand !== 'function') continue;
@@ -87,14 +109,14 @@ export function exportCommands(ctx) {
       /* ignore */
     }
     for (const [name, item] of Object.entries(doc.items)) {
-      const hubFile = path.join(ctx.paths.commands, ...`${name}.md`.split('/'));
-      if (!X.isFile(hubFile)) continue;
-      const content = X.readText(hubFile);
+      const content = commandContent(ctx, name);
+      if (content === null) continue;
       const hubHash = sha256(content);
       const conflict = getConflict(ctx, 'command', name, adapter.id);
       const existingHash = existing.get(name);
       if (existingHash !== undefined) {
         if (existingHash === hubHash) {
+          reconcileConflict(ctx, 'command', name, adapter.id, hubHash);
           ctx.state.observed[adapter.id].commands[name] = hubHash;
           ctx.state.managed[adapter.id].commands[name] = hubHash;
           continue;
@@ -154,10 +176,9 @@ export function importAgents(ctx) {
     }
     for (const { name, agent } of list) {
       const hash = agentHash(agent);
-      const hubFile = path.join(ctx.paths.agents, `${name}.json`);
-      const existing = X.readJson(hubFile, null);
+      const existing = hubAgent(ctx, name);
       if (!existing) {
-        if (!ctx.dryRun) X.writeJson(hubFile, { ...agent, name, sources: [adapter.id], updatedAt: nowIso() });
+        setHubAgent(ctx, name, { ...agent, name, sources: [adapter.id], updatedAt: nowIso() });
         ctx.state.observed[adapter.id].agents[name] = hash;
         ctx.state.managed[adapter.id].agents[name] = hash;
         ctx.report.imported.agents.push({ name, from: adapter.id, action: 'adopted' });
@@ -165,6 +186,7 @@ export function importAgents(ctx) {
       }
       const hubHash = agentHash(existing);
       if (hash === hubHash) {
+        reconcileConflict(ctx, 'agent', name, adapter.id, hash);
         ctx.state.observed[adapter.id].agents[name] = hash;
         ctx.state.managed[adapter.id].agents[name] = hash;
         continue;
@@ -172,7 +194,7 @@ export function importAgents(ctx) {
       const observed = ctx.state.observed[adapter.id].agents[name];
       if (observed !== undefined && hash === observed) continue;
       if (observed !== undefined && observed === hubHash) {
-        if (!ctx.dryRun) X.writeJson(hubFile, { ...agent, name, sources: [...new Set([...(existing.sources ?? []), adapter.id])], updatedAt: nowIso() });
+        setHubAgent(ctx, name, { ...agent, name, sources: [...new Set([...(existing.sources ?? []), adapter.id])], updatedAt: nowIso() });
         ctx.state.observed[adapter.id].agents[name] = hash;
         ctx.state.managed[adapter.id].agents[name] = hash;
         ctx.report.imported.agents.push({ name, from: adapter.id, action: 'updated-hub' });
@@ -191,7 +213,8 @@ export function importAgents(ctx) {
 }
 
 export function exportAgents(ctx) {
-  const names = X.isDir(ctx.paths.agents) ? X.listFiles(ctx.paths.agents, (f) => f.endsWith('.json')).map((f) => f.replace(/\.json$/, '')) : [];
+  const diskNames = X.isDir(ctx.paths.agents) ? X.listFiles(ctx.paths.agents, (f) => f.endsWith('.json')).map((f) => f.replace(/\.json$/, '')) : [];
+  const names = [...new Set([...diskNames, ...(ctx.virtualAgents?.keys() ?? [])])].sort();
   for (const adapter of ctx.adapters) {
     if (!adapter.capabilities.agents || adapter.direction === 'pull') continue;
     let existing = new Map();
@@ -201,13 +224,14 @@ export function exportAgents(ctx) {
       /* ignore */
     }
     for (const name of names) {
-      const hub = X.readJson(path.join(ctx.paths.agents, `${name}.json`), null);
+      const hub = hubAgent(ctx, name);
       if (!hub) continue;
       const hubHash = agentHash(hub);
       const existingHash = existing.get(name);
       const conflict = getConflict(ctx, 'agent', name, adapter.id);
       if (existingHash !== undefined) {
         if (existingHash === hubHash) {
+          reconcileConflict(ctx, 'agent', name, adapter.id, hubHash);
           ctx.state.observed[adapter.id].agents[name] = hubHash;
           ctx.state.managed[adapter.id].agents[name] = hubHash;
           continue;

@@ -3,7 +3,7 @@ import path from 'node:path';
 import * as X from './fsx.mjs';
 import { expand } from './config.mjs';
 import { parseFrontmatter, splitSections, oneLine, truncate, nowIso, recordId, sha256, stableStringify, stripGeneratedBlocks } from './util.mjs';
-import { recordConflict, getConflict } from './conflicts.mjs';
+import { recordConflict, getConflict, reconcileConflict } from './conflicts.mjs';
 import { upsertManagedBlock } from './store.mjs';
 
 const META_KEYS = new Set(['id', 'title', 'kind', 'scope', 'tags', 'source', 'sources', 'created', 'updated', 'authority']);
@@ -149,6 +149,7 @@ export function ingestCandidate(ctx, candidate, { allowConflict = true } = {}) {
   if (existing) {
     const existingHash = recordContentHash(existing);
     if (existingHash === hash) {
+      reconcileConflict(ctx, 'memory', id, candidate.source, hash);
       const merged = [...new Set([...(existing.sources ?? [existing.source]), candidate.source])];
       if (merged.length !== (existing.sources ?? []).length) {
         existing.sources = merged;
@@ -170,7 +171,7 @@ export function ingestCandidate(ctx, candidate, { allowConflict = true } = {}) {
     if (allowConflict) {
       // Already resolved for this exact incoming version? Don't reopen the conflict.
       const existingConflict = getConflict(ctx, 'memory', id, candidate.source);
-      if (existingConflict && existingConflict.status !== 'pending' && existingConflict.agents?.[candidate.source] === hash) {
+      if (existingConflict && ['adapted', 'skipped'].includes(existingConflict.status) && existingConflict.agents?.[candidate.source] === hash) {
         return existingConflict.status === 'adapted' ? 'merged' : 'skipped';
       }
       recordConflict(ctx, {
@@ -179,7 +180,6 @@ export function ingestCandidate(ctx, candidate, { allowConflict = true } = {}) {
         agent: candidate.source,
         hashes: { hub: existingHash, [candidate.source]: hash },
         agents: { [candidate.source]: hash },
-        otherBodies: { [candidate.source]: body.slice(0, 4000) },
         detail: `记忆「${title}」在 ${candidate.source} 与总库内容不一致`
       });
     }
@@ -283,7 +283,10 @@ export function digestRecords(records, agentId, { maxChars = 6000 } = {}) {
     const ai = importanceOf(a.kind, a.title, a.body);
     const bi = importanceOf(b.kind, b.title, b.body);
     if (ai !== bi) return bi - ai;
-    return String(b.updated ?? '').localeCompare(String(a.updated ?? ''));
+    // First sync uses import order, later syncs load filenames in ID order.
+    // Multiple records can share the same millisecond, including at the digest cutoff.
+    const recent = String(b.updated ?? '').localeCompare(String(a.updated ?? ''));
+    return recent || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   });
   const lines = [];
   let used = 0;
@@ -325,8 +328,30 @@ export function renderMemoryBlock({ agent, records, maxChars }) {
 export function adaptMemoryConflict(ctx, id, adapterId) {
   const rec = ctx.records.find((r) => r.id === id);
   const conflict = getConflict(ctx, 'memory', id, adapterId);
-  if (!rec || !conflict) return null;
-  const other = conflict.otherBodies?.[adapterId];
+  if (!rec || !conflict) return { pending: true, reason: 'memory-source-missing' };
+  // Re-read complete native sources; a stored preview is never merge evidence.
+  let candidates = [];
+  try {
+    if (adapterId === 'agentloom') {
+      const file = expand('~/.agentloom/memory/shared.md');
+      if (X.isFile(file)) candidates = parseAgentloomShared(X.readText(file));
+    } else {
+      const adapter = ctx.adapters.find((a) => a.id === adapterId);
+      if (!adapter || adapter.direction === 'push') return { pending: true, reason: 'memory-source-unavailable' };
+      candidates = adapter.memoryImportSources().flatMap((src) => src.sections.map((sec) => ({
+        title: sec.title, body: sec.body, kind: inferKind(sec.title), scope: 'global', tags: []
+      })));
+    }
+  } catch {
+    return { pending: true, reason: 'memory-source-unreadable' };
+  }
+  const candidate = candidates.find((c) => recordId(oneLine(c.title)) === id && recordContentHash({
+    ...c, kind: c.kind || inferKind(c.title), scope: c.scope || 'global', tags: c.tags ?? []
+  }) === conflict.agents?.[adapterId]);
+  if (!candidate || recordContentHash(rec) !== conflict.hashes?.hub) {
+    return { pending: true, reason: 'memory-source-changed-or-missing' };
+  }
+  const other = normalizeBody(candidate.body);
   if (other && !rec.body.includes(other)) {
     rec.body = `${rec.body}\n\n---\n\n（以下合并自 ${adapterId} 的版本）\n\n${other}`;
   }

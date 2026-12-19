@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as X from './fsx.mjs';
-import { parseFrontmatter, oneLine, nowIso, sha256, stableStringify } from './util.mjs';
-import { recordConflict, getConflict, isPending, isSkippedFor } from './conflicts.mjs';
+import { parseFrontmatter, oneLine, nowIso, sha256 } from './util.mjs';
+import { recordConflict, getConflict, isPending, isSkippedFor, reconcileConflict } from './conflicts.mjs';
 import { parseSkillMeta } from './adapters/common.mjs';
 
 export function hashSkillDir(dir) {
@@ -62,7 +62,7 @@ export function listHubSkills(paths, cache = null) {
   for (const name of X.listDirs(paths.skills)) {
     const hp = hubSkillPaths(paths, name);
     if (!X.isFile(hp.meta) || !X.isDir(hp.content)) continue;
-    const meta = X.readJson(hp.meta, {}) ?? {};
+    const meta = X.readConfigJson(hp.meta, {}) ?? {};
     const hash = cache?.has(name) ? cache.get(name) : hashSkillDir(hp.content);
     cache?.set(name, hash);
     out.push({ name, ...hp, meta, hash });
@@ -85,7 +85,7 @@ function setHubHash(ctx, name, hash) {
 
 function updateMeshMeta(ctx, name, patch) {
   const hp = hubSkillPaths(ctx.paths, name);
-  const meta = { ...(X.readJson(hp.meta, {}) ?? {}), ...patch };
+  const meta = { ...(X.readConfigJson(hp.meta, {}) ?? {}), ...patch };
   if (!ctx.dryRun) X.writeJson(hp.meta, meta);
   if (patch.hash) setHubHash(ctx, name, patch.hash);
   return meta;
@@ -121,7 +121,7 @@ function adoptSkill(ctx, name, srcDir, agentId, hash) {
 
 function mergeSources(ctx, name, agentId) {
   const hp = hubSkillPaths(ctx.paths, name);
-  const meta = X.readJson(hp.meta, null);
+  const meta = ctx.virtualSkills?.get(name)?.meta ?? X.readConfigJson(hp.meta, null);
   if (!meta) return;
   const sources = [...new Set([...(meta.sources ?? [meta.source].filter(Boolean)), agentId])];
   if (sources.length !== (meta.sources ?? []).length) {
@@ -152,7 +152,7 @@ export function importSkills(ctx) {
     for (const { name, dir } of skills) {
       const agentHash = skillHash(ctx, dir);
       const hp = hubSkillPaths(ctx.paths, name);
-      const hubExists = X.isFile(hp.meta) && X.isDir(hp.content);
+      const hubExists = ctx.virtualSkills?.has(name) || (X.isFile(hp.meta) && X.isDir(hp.content));
       if (!hubExists) {
         adoptSkill(ctx, name, dir, adapter.id, agentHash);
         markAgentSkill(ctx, adapter.id, name, agentHash);
@@ -161,6 +161,7 @@ export function importSkills(ctx) {
       }
       const hubHash = hubHashOf(ctx, name, hp);
       if (agentHash === hubHash) {
+        reconcileConflict(ctx, 'skill', name, adapter.id, agentHash);
         markAgentSkill(ctx, adapter.id, name, agentHash);
         mergeSources(ctx, name, adapter.id);
         continue;
@@ -175,9 +176,9 @@ export function importSkills(ctx) {
         // Agent edited its copy while hub stayed the same → pull the edit into the hub.
         const parsed = parseSkillMeta(dir);
         const meta = {
-          ...(X.readJson(hp.meta, {}) ?? {}),
-          description: parsed.description || X.readJson(hp.meta, {})?.description || '',
-          sources: [...new Set([...(X.readJson(hp.meta, {})?.sources ?? []), adapter.id])],
+          ...(X.readConfigJson(hp.meta, {}) ?? {}),
+          description: parsed.description || X.readConfigJson(hp.meta, {})?.description || '',
+          sources: [...new Set([...(X.readConfigJson(hp.meta, {})?.sources ?? []), adapter.id])],
           hash: agentHash,
           updatedAt: nowIso()
         };
@@ -230,6 +231,7 @@ export function exportSkills(ctx) {
       if (exists) {
         const agentHash = skillHash(ctx, targetDir);
         if (agentHash === skill.hash) {
+          reconcileConflict(ctx, 'skill', name, adapter.id, agentHash);
           markAgentSkill(ctx, adapter.id, name, agentHash);
           mergeSources(ctx, name, adapter.id);
           continue;
@@ -299,7 +301,25 @@ export function adaptSkillConflict(ctx, name, adapterId) {
   const hp = hubSkillPaths(ctx.paths, name);
   const adapter = ctx.adapters.find((a) => a.id === adapterId);
   const otherDir = adapter && adapter.skillsDir ? path.join(adapter.skillsDir, name) : null;
-  const meta = X.readJson(hp.meta, {}) ?? {};
+  const conflict = getConflict(ctx, 'skill', name, adapterId);
+  if (!conflict || !otherDir || adapter.direction === 'push' ||
+      !X.isFile(path.join(otherDir, 'SKILL.md')) || !X.isFile(path.join(hp.content, 'SKILL.md'))) {
+    return { pending: true, reason: 'skill-source-missing', name, adapterId };
+  }
+  // Bypass memoized hashes: resolution can occur long after conflict discovery.
+  if (hashSkillDir(otherDir) !== conflict.agents?.[adapterId] || hashSkillDir(hp.content) !== conflict.hashes?.hub) {
+    return { pending: true, reason: 'skill-source-changed', name, adapterId };
+  }
+  const resourceConflicts = X.listFiles(otherDir).filter((rel) => {
+    if (rel === 'SKILL.md') return false;
+    const hubFile = path.join(hp.content, ...rel.split('/'));
+    return X.isFile(hubFile) && X.sha256File(hubFile) !== X.sha256File(path.join(otherDir, ...rel.split('/')));
+  });
+  if (resourceConflicts.length) {
+    conflict.resourceConflicts = resourceConflicts;
+    return { pending: true, reason: 'skill-resource-conflict', files: resourceConflicts, name, adapterId };
+  }
+  const meta = X.readConfigJson(hp.meta, {}) ?? {};
   const hubMd = X.readText(path.join(hp.content, 'SKILL.md'));
   let mergedMd = hubMd;
   const notes = [];
@@ -314,7 +334,7 @@ export function adaptSkillConflict(ctx, name, adapterId) {
       if (!X.isFile(to)) {
         const from = path.join(otherDir, ...rel.split('/'));
         X.ensureDir(path.dirname(to));
-        fs.copyFileSync(from, to);
+        X.copyFile(from, to);
       }
     }
     if (otherBody && !hubBody.includes(otherBody)) {
@@ -324,24 +344,18 @@ export function adaptSkillConflict(ctx, name, adapterId) {
   }
   mergedMd = normalizeSkillFrontmatter(mergedMd, name, meta.description);
   X.writeText(path.join(hp.content, 'SKILL.md'), mergedMd);
-  const newHash = skillHash(ctx, hp.content);
+  const newHash = hashSkillDir(hp.content);
+  ctx.hashCache?.delete(realKey(hp.content));
+  ctx.sigMemo?.delete(realKey(hp.content));
   setHubHash(ctx, name, newHash);
   const sources = [...new Set([...(meta.sources ?? []), adapterId])];
   X.writeJson(hp.meta, { ...meta, sources, hash: newHash, updatedAt: nowIso() });
   ctx.state.hub.skills[name] = { ...(ctx.state.hub.skills[name] ?? {}), hash: newHash };
   // Make the merged version win in the conflicting agent, then export everywhere in this same sync.
   const targetDir = adapter?.skillsDir ? path.join(adapter.skillsDir, name) : null;
-  if (targetDir && X.isDir(targetDir)) {
+  if (targetDir && adapter.direction !== 'pull' && X.isDir(targetDir)) {
     ctx.writers.get(adapterId).mirrorDir(targetDir, hp.content);
     markAgentSkill(ctx, adapterId, name, newHash);
-  }
-  // Allow export to other agents that still hold the old hub version.
-  for (const a of ctx.adapters) {
-    const obs = ctx.state.observed[a.id]?.skills?.[name];
-    if (obs !== undefined && obs !== newHash) {
-      // if their copy still equals what we observed, export will safely overwrite it
-      ctx.state.observed[a.id].skills[name] = obs;
-    }
   }
   return { name, merged: newHash, adapterId };
 }

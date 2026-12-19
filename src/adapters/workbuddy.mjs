@@ -8,6 +8,13 @@ import {
   readMarkdownSections
 } from './common.mjs';
 
+function serverMap(doc) {
+  const value = doc.mcpServers;
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid MCP configuration object at mcpServers');
+  return value;
+}
+
 function normalizeWorkbuddyServer(name, s) {
   const type = String(s.type ?? '').toLowerCase();
   const remote = Boolean(s.url);
@@ -68,6 +75,7 @@ export function createWorkbuddyAdapter(cfg) {
     detected,
     capabilities: { skills: true, mcp: true, memory: true, plugins: true, commands: false, agents: false, hooks: false },
     mcpMode: 'rw',
+    projectMcp(raw) { return normalizeWorkbuddyServer(raw.name, toWorkbuddyShape(raw)); },
     skillsDir,
     mcpPath,
     readSkills() {
@@ -77,15 +85,22 @@ export function createWorkbuddyAdapter(cfg) {
       return pluginSkillNamesFromCache(path.join(home, 'plugins', 'cache'));
     },
     readMcp() {
-      const doc = X.readJson(mcpPath, { mcpServers: {} }) ?? { mcpServers: {} };
+      const doc = X.readConfigJson(mcpPath, { mcpServers: {} });
       const servers = {};
-      for (const [name, s] of Object.entries(doc.mcpServers ?? {})) servers[name] = normalizeWorkbuddyServer(name, s);
+      for (const [name, s] of Object.entries(serverMap(doc))) {
+        if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('Invalid MCP server configuration');
+        servers[name] = normalizeWorkbuddyServer(name, s);
+      }
       return { servers, configPath: mcpPath };
     },
     writeMcp(writer, upserts) {
-      const doc = X.readJson(mcpPath, { mcpServers: {} }) ?? { mcpServers: {} };
-      doc.mcpServers = doc.mcpServers ?? {};
-      for (const raw of upserts) doc.mcpServers[raw.name] = toWorkbuddyShape(raw);
+      const doc = X.readConfigJson(mcpPath, { mcpServers: {} });
+      doc.mcpServers = serverMap(doc);
+      for (const raw of upserts) {
+        const prev = { ...(doc.mcpServers[raw.name] ?? {}) };
+        for (const key of ['type', 'command', 'args', 'env', 'cwd', 'url', 'headers']) delete prev[key];
+        doc.mcpServers[raw.name] = { ...prev, ...toWorkbuddyShape(raw) };
+      }
       writer.writeJson(mcpPath, doc);
     },
     memoryImportSources() {

@@ -9,14 +9,21 @@ import {
   listMarkdownCommands
 } from './common.mjs';
 
+function configMap(value, field) {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Invalid MCP configuration object at ${field}`);
+  return value;
+}
+
 function normalizeGenericServer(name, s, format) {
+  const local = s.enabled !== undefined ? { enabled: s.enabled !== false } : s.disabled !== undefined ? { enabled: !s.disabled } : {};
   if (format === 'opencode') {
     if (s.type === 'remote' || s.url) {
-      return { name, transport: 'http', url: String(s.url), headers: { ...(s.headers ?? {}) }, args: [], env: {} };
+      return { name, transport: 'http', url: String(s.url), headers: { ...(s.headers ?? {}) }, args: [], env: {}, ...local };
     }
     const cmd = Array.isArray(s.command) ? s.command.map(String) : [];
     return {
-      name,
+      name, ...local,
       transport: 'stdio',
       command: cmd[0],
       args: cmd.slice(1),
@@ -26,7 +33,7 @@ function normalizeGenericServer(name, s, format) {
   }
   if (s.url || s.httpUrl) {
     return {
-      name,
+      name, ...local,
       transport: 'http',
       url: String(s.url ?? s.httpUrl),
       headers: { ...(s.headers ?? {}) },
@@ -35,7 +42,7 @@ function normalizeGenericServer(name, s, format) {
     };
   }
   return {
-    name,
+    name, ...local,
     transport: 'stdio',
     command: s.command ? String(s.command) : undefined,
     args: Array.isArray(s.args) ? s.args.map(String) : [],
@@ -51,10 +58,10 @@ function toGenericShape(raw, format) {
         type: 'local',
         command: [raw.command, ...(raw.args ?? [])].filter((x) => x !== undefined),
         ...(raw.env && Object.keys(raw.env).length ? { environment: raw.env } : {}),
-        enabled: raw.enabled !== false
+        ...(raw.enabled !== undefined ? { enabled: raw.enabled } : {})
       };
     }
-    return { type: 'remote', url: raw.url, ...(raw.headers && Object.keys(raw.headers).length ? { headers: raw.headers } : {}) };
+    return { type: 'remote', url: raw.url, ...(raw.headers && Object.keys(raw.headers).length ? { headers: raw.headers } : {}), ...(raw.enabled !== undefined ? { enabled: raw.enabled } : {}) };
   }
   if (raw.transport === 'stdio') {
     const out = { command: raw.command };
@@ -80,7 +87,9 @@ function mergeEntry(prev, shape) {
   if (!prev || typeof prev !== 'object' || Array.isArray(prev)) return shape;
   const extras = { ...prev };
   for (const k of TRANSPORT_KEYS) delete extras[k];
-  return { ...extras, ...shape };
+  const out = { ...extras, ...shape };
+  for (const key of ['enabled', 'disabled']) if (Object.hasOwn(prev, key)) out[key] = prev[key];
+  return out;
 }
 
 function cleanCandidates(list) {
@@ -116,11 +125,11 @@ export function createGenericAdapter(desc, cfg) {
 
   function serversContainer(doc) {
     if (format === 'zcode') {
-      doc.mcp = doc.mcp && typeof doc.mcp === 'object' ? doc.mcp : {};
-      doc.mcp.servers = doc.mcp.servers && typeof doc.mcp.servers === 'object' ? doc.mcp.servers : {};
+      doc.mcp = configMap(doc.mcp, 'mcp');
+      doc.mcp.servers = configMap(doc.mcp.servers, 'mcp.servers');
       return doc.mcp.servers;
     }
-    doc[key] = doc[key] && typeof doc[key] === 'object' ? doc[key] : {};
+    doc[key] = configMap(doc[key], key);
     return doc[key];
   }
 
@@ -141,6 +150,13 @@ export function createGenericAdapter(desc, cfg) {
       hooks: false
     },
     mcpMode: mcpPath ? 'rw' : 'none',
+    canWriteDisabledMcp: format === 'opencode' || ['cline', 'roo'].includes(desc.id),
+    projectMcp(raw, previous) {
+      const shape = toGenericShape(raw, format);
+      if (['cline', 'roo'].includes(desc.id) && raw.enabled !== undefined) shape.disabled = !raw.enabled;
+      const local = previous?.enabled !== undefined ? { enabled: previous.enabled } : {};
+      return { ...normalizeGenericServer(raw.name, shape, format), ...local };
+    },
     skillsDir,
     mcpPath,
     readSkills() {
@@ -151,18 +167,20 @@ export function createGenericAdapter(desc, cfg) {
     },
     readMcp() {
       if (!mcpPath) return { servers: {}, configPath: null };
-      const doc = X.readJson(mcpPath, {}) ?? {};
-      const container = format === 'zcode' ? doc?.mcp?.servers ?? {} : doc?.[key] ?? {};
+      const doc = X.readConfigJson(mcpPath, {});
+      const container = format === 'zcode' ? configMap(configMap(doc.mcp, 'mcp').servers, 'mcp.servers') : configMap(doc[key], key);
       const servers = {};
-      for (const [name, s] of Object.entries(container)) servers[name] = normalizeGenericServer(name, s, format);
+      for (const [name, s] of Object.entries(container)) servers[name] = normalizeGenericServer(name, configMap(s, `server ${name}`), format);
       return { servers, configPath: mcpPath };
     },
     writeMcp(writer, upserts) {
       if (!mcpPath) throw new Error(`${desc.id} 不支持写入 MCP 配置`);
-      const doc = X.readJson(mcpPath, {}) ?? {};
+      const doc = X.readConfigJson(mcpPath, {});
       const container = serversContainer(doc);
       for (const raw of upserts) {
-        container[raw.name] = mergeEntry(container[raw.name], toGenericShape(raw, format));
+        const shape = toGenericShape(raw, format);
+        if (['cline', 'roo'].includes(desc.id) && raw.enabled !== undefined) shape.disabled = !raw.enabled;
+        container[raw.name] = mergeEntry(container[raw.name], shape);
       }
       writer.writeJson(mcpPath, doc);
     },
