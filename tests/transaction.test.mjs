@@ -185,3 +185,29 @@ test('init preview leaves existing files and directory entries untouched', (t) =
   assert.equal(run('init', '--force', '--dry-run').summary.dryRun, true);
   assert.deepEqual(snapshot(), before);
 });
+
+test('transient stale-ticket sharing violations retry without losing the writer', async (t) => {
+  const { p, put } = fixture(t);
+  const oldHome = process.env.AGENTMESH_HOME;
+  const stale = p('hub/.writer.lock/2147483646-old');
+  const unlink = fs.unlinkSync;
+  const { withLock } = await import('../src/transaction.mjs');
+  let attempts = 0;
+  let writes = 0;
+  try {
+    process.env.AGENTMESH_HOME = p('hub');
+    put('hub/.writer.lock/2147483646-old', '');
+    fs.unlinkSync = file => {
+      if (file === stale && ++attempts === 1) throw Object.assign(new Error('sharing violation'), { code: 'EPERM' });
+      return unlink(file);
+    };
+    withLock(() => { writes++; });
+    assert.equal(attempts, 2);
+    assert.equal(writes, 1);
+    assert.ok(!fs.existsSync(p('hub/.writer.lock')));
+  } finally {
+    fs.unlinkSync = unlink;
+    if (oldHome === undefined) delete process.env.AGENTMESH_HOME;
+    else process.env.AGENTMESH_HOME = oldHome;
+  }
+});
