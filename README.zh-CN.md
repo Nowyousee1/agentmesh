@@ -12,6 +12,18 @@
 
 > 与作者之前的 [agentloom](https://github.com/Nowyousee1) 的区别：agentloom 是 Codex ⇄ DSH 的定向桥；agentmesh 是**多 agent、单一真源 + 双向回流**的共享层，并且原生提供 WorkBuddy 插件包与 MCP 工具。
 
+## 通过 npm 安装
+
+需要 Node.js 22.5.0 或更高版本。安装 [@nowyousee1/agentmesh](https://www.npmjs.com/package/@nowyousee1/agentmesh) 后，使用 `agentmesh` 命令。
+
+```bash
+npm install -g @nowyousee1/agentmesh
+agentmesh --version
+agentmesh init --dry-run
+```
+
+预览不会写入文件。确认变更后，运行 `agentmesh init` 创建总库并执行首次同步。后续运行 `agentmesh sync` 同步更改。
+
 ## 它同步什么
 
 | 类别 | 说明 | 写入方式 |
@@ -169,9 +181,9 @@ MCP 环境变量和请求头中的已识别敏感值会改为 `${env:NAME}` 占�
 
 可移植插件保留来源作者、许可与声明文件。打包检查相对 JavaScript 入口、静态依赖与部分资源引用。无法验证的动态依赖、缺失入口和需另装依赖的运行时会被拒绝，请查看报告并使用原生安装方式。对外分发前仍需验证目标客户端加载及许可条件。
 
-## 安装与使用
+## 从源码运行
 
-要求 Node.js ≥ 22.5。
+已通过 npm 安装的用户可以跳过克隆步骤，直接用 `agentmesh` 代替下方的 `node bin/agentmesh.mjs`。
 
 ```bash
 git clone https://github.com/Nowyousee1/agentmesh.git
@@ -184,7 +196,7 @@ node bin/agentmesh.mjs status          # 总库计数、待处理冲突、上次
 node bin/agentmesh.mjs doctor          # 自检
 ```
 
-常用命令：
+### 常用命令
 
 ```bash
 agentmesh skill list                 # 总库技能列表

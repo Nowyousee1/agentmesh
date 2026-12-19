@@ -12,6 +12,18 @@ The typical story: you have been using Codex for months and it is full of skills
 
 > Compared with the author's earlier [agentloom](https://github.com/Nowyousee1): agentloom is a point-to-point bridge between Codex and DSH; agentmesh is a **multi-agent, single-source-of-truth hub with two-way flow**, and ships a native WorkBuddy plugin package plus MCP tools.
 
+## Install with npm
+
+Requires Node.js 22.5.0 or later. Install [@nowyousee1/agentmesh](https://www.npmjs.com/package/@nowyousee1/agentmesh) to get the `agentmesh` command.
+
+```bash
+npm install -g @nowyousee1/agentmesh
+agentmesh --version
+agentmesh init --dry-run
+```
+
+The preview leaves files untouched. Review the changes, then run `agentmesh init` to create the hub and sync for the first time. Run `agentmesh sync` for subsequent updates.
+
 ## What it syncs
 
 | Category | Details | Where it is written |
@@ -170,9 +182,9 @@ Recognized sensitive MCP environment and header values use `${env:NAME}` referen
 Portable builds retain source attribution, license and notices. Packaging checks relative JavaScript entries and statically discoverable dependencies and assets. Missing entries, unverifiable dynamic imports and runtimes requiring external installation can block export. Use the native installer in those cases. Check the destination client and licensing terms before distributing packages.
 
 
-## Install and usage
+## Run from source
 
-Requires Node.js ≥ 22.5.
+If you installed the CLI with npm, you can skip cloning and use `agentmesh` in place of `node bin/agentmesh.mjs`.
 
 ```bash
 git clone https://github.com/Nowyousee1/agentmesh.git
@@ -185,7 +197,7 @@ node bin/agentmesh.mjs status          # hub counts, pending conflicts, last syn
 node bin/agentmesh.mjs doctor          # self-check
 ```
 
-Handy commands:
+### Common commands
 
 ```bash
 agentmesh skill list                 # list hub skills
