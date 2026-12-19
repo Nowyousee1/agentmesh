@@ -18,3 +18,9 @@ jobs:
       - run: npm test
       - run: npm run build:plugin
       - run: git diff --exit-code -- packages/workbuddy-plugin
+      - name: Install and exercise the packed CLI and WorkBuddy plugin
+        shell: bash
+        run: |
+          archive=$(npm pack --silent)
+          npm install --global --prefix ./installed --no-audit --no-fund "./$archive"
+          node scripts/verify-install.mjs installed

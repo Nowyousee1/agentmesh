@@ -570,3 +570,21 @@ test('custom harness: discover → agent add --auto → sync shares skills/MCP/m
   const after = JSON.parse(run(home, ['agents', '--json']).stdout);
   assert.equal(after.some((a) => a.id === 'myharness'), false);
 });
+
+test('MCP drains large queued replies after stdin closes', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mesh-stdio-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const requests = Array.from({ length: 64 }, (_, id) =>
+    JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/list' }));
+  const result = spawnSync(process.execPath, [path.resolve('mcp/server.mjs')], {
+    input: requests.join('\n') + '\n', encoding: 'utf8', timeout: 30000, maxBuffer: 4 * 1024 * 1024,
+    env: { ...process.env, HOME: home, USERPROFILE: home, AGENTMESH_HOME: home, AGENTMESH_MCP_AUTOSYNC: '0' }
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const replies = result.stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(replies.length, requests.length);
+  replies.forEach((reply, i) => {
+    assert.equal(reply.id, i);
+    assert.ok(reply.result.tools.some(tool => tool.name === 'mesh_sync'));
+  });
+});

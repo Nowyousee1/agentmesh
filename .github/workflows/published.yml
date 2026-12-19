@@ -1,8 +1,6 @@
 name: Published npm package
 on:
   workflow_dispatch:
-  push:
-    branches: ['ci/cross-platform-npm-verification']
 permissions:
   contents: read
 jobs:

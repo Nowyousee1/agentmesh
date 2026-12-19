@@ -24,7 +24,7 @@ import {
   agentsDDir
 } from '../src/customagents.mjs';
 
-const VERSION = '0.2.2';
+const VERSION = '0.2.3';
 
 function parseArgs(args) {
   const positional = [];
